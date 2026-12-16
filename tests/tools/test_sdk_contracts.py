@@ -92,6 +92,41 @@ class SdkContractTests(unittest.TestCase):
             self.assertLess(text.index("alpha_compare <"),
                             text.index("> 0.19"))
 
+    def test_alpha_dither_uses_random_threshold_discard(self):
+        expected = {
+            "src/fast/shaders/deko3d/default.shader.glsl":
+                ("gl_FragCoord.xy * noise_scale", "float(frame_count)", "discard;"),
+            "src/fast/shaders/opengl/default.shader.glsl":
+                ("gl_FragCoord.xy * noise_scale", "float(frame_count)", "discard;"),
+            "src/fast/shaders/directx/default.shader.hlsl":
+                ("screenSpace.xy * noise_scale", "noise_frame", "discard;"),
+            "src/fast/shaders/metal/default.shader.metal":
+                ("in.position.xy * frameUniforms.noiseScale",
+                 "float(frameUniforms.frameCount)", "discard_fragment();"),
+        }
+        for rel, (coord, frame, discard) in expected.items():
+            text = read(rel)
+            self.assertIn("if (alpha_compare < random(", text, rel)
+            self.assertIn(coord, text, rel)
+            self.assertIn(frame, text, rel)
+            pos = text.index("if (alpha_compare < random(")
+            line_end = text.find("\n", pos)
+            self.assertGreater(line_end, pos)
+            self.assertIn(discard, text[pos:line_end], rel)
+            self.assertNotIn("texel.a *=", text, rel)
+            self.assertNotIn("texel.w *=", text, rel)
+            self.assertNotIn("floor(clamp(random", text, rel)
+            self.assertNotIn("round(saturate(random", text, rel)
+
+    def test_opengl_refreshes_frame_and_noise_uniforms_per_draw(self):
+        ogl = read("src/fast/backends/gfx_opengl.cpp")
+        start = ogl.index("void GfxRenderingAPIOGL::SetPerDrawUniforms()")
+        end = ogl.index("\n}\n", start)
+        body = ogl[start:end]
+        self.assertIn("glUniform1i(mCurrentShaderProgram->frameCountLocation, mFrameCount);", body)
+        self.assertIn("glUniform1f(mCurrentShaderProgram->noiseScaleLocation, mCurrentNoiseScale);", body)
+        self.assertNotIn("SetUniforms(new_prg);", ogl)
+
     def test_render_diagnostics_compile_option_defaults_off(self):
         root = read("CMakeLists.txt")
         match = re.search(r"option\(LUS_ENABLE_RENDER_DIAGNOSTICS[^\n]*\)", root)

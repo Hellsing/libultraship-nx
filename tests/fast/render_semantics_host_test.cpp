@@ -542,6 +542,53 @@ void TestTwoCycleAlphaCompareReference(const std::string& shader_root) {
     }
 }
 
+void TestAlphaDitherRandomThreshold(const std::string& shader_root) {
+    FeatureSet f;
+    f.opt_alpha = true;
+    f.opt_noise = true;
+    f.usedTextures[0] = true;
+    f.usedTextures[1] = false;
+    f.numInputs = 1;
+    for (Platform platform : { Platform::Deko3d, Platform::OpenGL, Platform::DirectX, Platform::Metal }) {
+        std::string out;
+        Check(ProcessTemplate(TemplatePath(shader_root, platform), f, false, &out),
+              "AC_DITHER template processes");
+        const bool metal = platform == Platform::Metal;
+        const bool dx = platform == Platform::DirectX;
+        const char* capture = metal ? "alpha_compare = texel.w;" : "alpha_compare = texel.a;";
+        const char* clamp = "alpha_compare = clamp(alpha_compare, 0.0, 1.0);";
+        Check(Contains(out, "float alpha_compare = 0.0;") &&
+                  Contains(out, capture) && Contains(out, clamp),
+              "AC_DITHER captures and clamps cycle-0 alpha reference");
+        Check(Contains(out, "if (alpha_compare < random("),
+              "AC_DITHER rejects with random-threshold compare");
+        const size_t compare_pos = out.find("if (alpha_compare < random(");
+        const size_t line_end = out.find('\n', compare_pos);
+        Check(compare_pos != std::string::npos &&
+                  out.find("discard", compare_pos) < line_end,
+              "AC_DITHER random-threshold path discards the fragment");
+        Check(out.find(clamp) < compare_pos,
+              "AC_DITHER clamps alpha reference before random compare");
+        if (metal) {
+            Check(Contains(out, "in.position.xy * frameUniforms.noiseScale") &&
+                      Contains(out, "float(frameUniforms.frameCount)"),
+                  "Metal AC_DITHER uses current screen-space noise and frame");
+        } else if (dx) {
+            Check(Contains(out, "screenSpace.xy * noise_scale") &&
+                      Contains(out, "noise_frame"),
+                  "DirectX AC_DITHER uses current screen-space noise and frame");
+        } else {
+            Check(Contains(out, "gl_FragCoord.xy * noise_scale") &&
+                      Contains(out, "float(frame_count)"),
+                  "OpenGL/deko3d AC_DITHER uses current screen-space noise and frame");
+        }
+        Check(!Contains(out, "texel.a *=") && !Contains(out, "texel.w *="),
+              "AC_DITHER does not multiply texel alpha by noise");
+        Check(!Contains(out, "floor(clamp(random") && !Contains(out, "round(saturate(random"),
+              "AC_DITHER does not use legacy additive noise clamp");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -814,6 +861,7 @@ int main(int argc, char** argv) {
 
     TestFirstCycleAlphaPreservation();
     TestTwoCycleAlphaCompareReference(shader_root);
+    TestAlphaDitherRandomThreshold(shader_root);
 
     std::printf("RESULT: %s checks=%d failures=%d\n",
                 g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
