@@ -4,7 +4,12 @@ find_package(OpenGL QUIET)
 
 #=================== ImGui ===================
 set(imgui_fixes_and_config_patch_file ${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies/patches/imgui-fixes-and-config.patch)
-set(imgui_apply_patch_command ${CMAKE_COMMAND} -Dpatch_file=${imgui_fixes_and_config_patch_file} -Dwith_reset=TRUE -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies/git-patch.cmake)
+set(imgui_apply_patch_command ${CMAKE_COMMAND}
+    -Dpatch_file=${imgui_fixes_and_config_patch_file}
+    -Dnormalized_patch_file=${CMAKE_BINARY_DIR}/_deps/lus-patches/imgui-fixes-and-config.patch
+    -DPython3_EXECUTABLE=${Python3_EXECUTABLE}
+    -Dnormalize_patch_script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies/normalize_patch.py
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies/git-patch.cmake)
 
 FetchContent_Declare(
     ImGui
@@ -38,7 +43,12 @@ target_include_directories(ImGui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/
 # ========= StormLib =============
 if(INCLUDE_MPQ_SUPPORT)
     set(stormlib_patch_file ${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies/patches/stormlib-optimizations.patch)
-    set(stormlib_apply_patch_command ${CMAKE_COMMAND} -Dpatch_file=${stormlib_patch_file} -Dwith_reset=TRUE -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies/git-patch.cmake)
+    set(stormlib_apply_patch_command ${CMAKE_COMMAND}
+        -Dpatch_file=${stormlib_patch_file}
+        -Dnormalized_patch_file=${CMAKE_BINARY_DIR}/_deps/lus-patches/stormlib-optimizations.patch
+        -DPython3_EXECUTABLE=${Python3_EXECUTABLE}
+        -Dnormalize_patch_script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies/normalize_patch.py
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies/git-patch.cmake)
 
     FetchContent_Declare(
         StormLib

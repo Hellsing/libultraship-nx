@@ -95,6 +95,10 @@ if (CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
     else()
         target_link_libraries(libultraship PUBLIC uam_private deko3d)
     endif()
+    # ENABLE_OPENGL is always defined on Switch (Fast3dWindow constructs the
+    # GL backend object; ImGui's OpenGL3 backend also references the loader).
+    # switch-glad supplies those symbols, and libnx is the platform runtime.
+    target_link_libraries(libultraship PUBLIC glad nx)
 
     # Built-in copy of the deko3d shader template, used when the archive (soh.o2r) predates it
     set(DK_TEMPLATE ${CMAKE_CURRENT_SOURCE_DIR}/fast/shaders/deko3d/default.shader.glsl)

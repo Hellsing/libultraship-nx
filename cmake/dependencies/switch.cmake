@@ -51,6 +51,13 @@ set_target_properties(uam_private PROPERTIES LINKER_LANGUAGE CXX)
 add_dependencies(uam_private uam_local_obj)
 target_include_directories(uam_private INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/extern/uam)
 
+# prism's own CMakeLists replaces CMAKE_CXX_FLAGS, dropping the Switch
+# toolchain's -fPIE; non-PIC C++ emits rodata relocations that libnx's -z text
+# link rejects. Restore position independence on that target only.
+if(TARGET prism)
+    set_target_properties(prism PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+
 #=================== nlohmann-json ===================
 FetchContent_Declare(
     nlohmann_json
