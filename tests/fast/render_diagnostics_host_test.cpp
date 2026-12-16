@@ -248,6 +248,14 @@ int main() {
     LUS_RENDER_DIAG_INTERP_TRACE("%s", off);
     LUS_RENDER_DIAG_BACKEND_TRACE("%s", off);
     (void)off;
+    // The non-macro registration API must also link and stay inert when the
+    // option is OFF, so consumers can compile the same integration code.
+    Fast::RenderDiagCallbacks callbacks{};
+    Fast::SetRenderDiagnostics(&callbacks);
+    Fast::SetRenderDiagChannelEnabled(Fast::RenderDiagChannel::Shader, true);
+    if (Fast::IsRenderDiagChannelEnabled(Fast::RenderDiagChannel::Shader)) {
+        return 1;
+    }
     std::printf("RESULT: PASS checks=1 failures=0\n");
     return 0;
 }

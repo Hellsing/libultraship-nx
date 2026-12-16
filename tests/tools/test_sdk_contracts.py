@@ -136,6 +136,10 @@ class SdkContractTests(unittest.TestCase):
         fast = read("src/fast/CMakeLists.txt")
         self.assertIn('list(FILTER Source_Files__TopLevel EXCLUDE REGEX "^render_diagnostics\\\\.cpp$")', fast)
         self.assertIn("if(LUS_ENABLE_RENDER_DIAGNOSTICS)", fast)
+        self.assertIn("target_compile_definitions(libultraship PUBLIC LUS_ENABLE_RENDER_DIAGNOSTICS=1)", fast)
+        header = read("include/fast/render_diagnostics.h")
+        self.assertIn("inline void SetRenderDiagnostics", header)
+        self.assertIn("inline bool IsRenderDiagChannelEnabled", header)
 
     def test_sdk_source_contains_no_game_specific_identifiers(self):
         patterns = [re.compile(r"SSSV", re.IGNORECASE), re.compile(r"sssvnx", re.IGNORECASE)]
