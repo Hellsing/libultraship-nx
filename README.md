@@ -12,6 +12,12 @@ We use semantic versioning. We have defined the API as: every C linkage function
 
 ## Building
 
+### Nintendo Switch
+
+The Nintendo Switch SDK fork documentation (lineage, synchronization strategy,
+standalone build, build options and tests) is in
+[docs/nintendo-switch.md](docs/nintendo-switch.md).
+
 ### Prerequisites
 Install system dependencies before building.
 

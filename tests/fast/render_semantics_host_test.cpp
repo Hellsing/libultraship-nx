@@ -1,0 +1,687 @@
+// Host regression for the Fast3D RDP state derivation and shader templates.
+//
+// Normal mode compiles include/fast/n64_rdp.h and processes the real
+// deko3d/OpenGL/DirectX/Metal shader templates with the real Prism processor.
+// It checks prim-depth normalization, alpha-compare threshold semantics, option
+// derivation, and generated-shader structure for representative RDP states.
+//
+// Scope note: HostAppendFormula() below returns a constant vec4(0.0). This
+// harness therefore validates state derivation and template feature selection
+// /code structure, not real combiner arithmetic or first-cycle alpha
+// preservation. Combiner generation is covered by separate real-path tests.
+//
+// --legacy-pinned negative control (-DLUS_RENDER_SEMANTICS_LEGACY_CONTROL)
+// compiles against the pre-fix fixture templates and requires the original
+// defects to reproduce (`vec4(texel, 1.0)` without threshold discard when
+// o_alpha is off; hardcoded 8/256 and 0.19 cutoffs when alpha is on).
+
+#include <prism/processor.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#ifndef LUS_RENDER_SEMANTICS_LEGACY_CONTROL
+#include "fast/n64_rdp.h"
+#else
+#include "fast/lus_gbi.h"
+#endif
+
+namespace {
+
+int g_checks = 0;
+int g_failures = 0;
+int g_vertex_index = 0;
+
+void Check(bool condition, const char* what) {
+    ++g_checks;
+    if (!condition) {
+        ++g_failures;
+        std::fprintf(stderr, "FAIL: %s\n", what);
+    }
+}
+
+bool Approx(float a, float b, float eps = 1.0e-7f) {
+    return std::fabs(a - b) <= eps;
+}
+
+bool Contains(const std::string& text, const char* needle) {
+    return text.find(needle) != std::string::npos;
+}
+
+prism::ContextTypes* HostAppendFormula(prism::ContextTypes*, prism::ContextTypes*,
+                                       prism::ContextTypes*, prism::ContextTypes*,
+                                       prism::ContextTypes*, prism::ContextTypes*,
+                                       prism::ContextTypes*, prism::ContextTypes*,
+                                       prism::ContextTypes*) {
+    return new prism::ContextTypes{ std::string("vec4(0.0)") };
+}
+
+prism::ContextTypes* HostUpdateFloats(prism::ContextTypes*, prism::ContextTypes*) {
+    return nullptr;
+}
+
+prism::ContextTypes* HostGetVertexIndex() {
+    return new prism::ContextTypes{ g_vertex_index++ };
+}
+
+struct FeatureSet {
+    int c[2][2][4] = {};
+    bool opt_alpha = false;
+    bool opt_fog = false;
+    bool opt_texture_edge = false;
+    bool opt_noise = false;
+    bool opt_2cyc = false;
+    bool opt_alpha_threshold = false;
+    bool opt_invisible = false;
+    bool opt_grayscale = false;
+    bool opt_prim_depth = false;
+    bool opt_blend = false;
+    bool usedTextures[2] = { true, false };
+    bool used_masks[2] = { false, false };
+    bool used_blend[2] = { false, false };
+    bool clamp[2][2] = { { false, false }, { false, false } };
+    int numInputs = 1;
+    bool do_single[2][2] = { { true, true }, { true, true } };
+    bool do_multiply[2][2] = { { false, false }, { false, false } };
+    bool do_mix[2][2] = { { false, false }, { false, false } };
+    bool color_alpha_same[2] = { true, true };
+};
+
+enum class Platform { Deko3d, OpenGL, DirectX, Metal };
+
+std::string TemplatePath(const std::string& shader_root, Platform platform) {
+    switch (platform) {
+        case Platform::Deko3d:
+            return shader_root + "/deko3d/default.shader.glsl";
+        case Platform::OpenGL:
+            return shader_root + "/opengl/default.shader.glsl";
+        case Platform::DirectX:
+            return shader_root + "/directx/default.shader.hlsl";
+        case Platform::Metal:
+            return shader_root + "/metal/default.shader.metal";
+    }
+    return {};
+}
+
+bool ProcessTemplate(const std::string& path, const FeatureSet& f_in,
+                     bool vertex_shader, std::string* out,
+                     bool include_root_signature = false) {
+    FeatureSet f = f_in;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        std::fprintf(stderr, "cannot open template: %s\n", path.c_str());
+        return false;
+    }
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    const std::string source = buffer.str();
+
+    g_vertex_index = 0;
+    prism::Processor processor;
+    prism::ContextItems ctx = {
+        { "VERTEX_SHADER", vertex_shader },
+        { "o_c", M_ARRAY(f.c, int, 2, 2, 4) },
+        { "o_alpha", f.opt_alpha },
+        { "o_fog", f.opt_fog },
+        { "o_texture_edge", f.opt_texture_edge },
+        { "o_noise", f.opt_noise },
+        { "o_2cyc", f.opt_2cyc },
+        { "o_alpha_threshold", f.opt_alpha_threshold },
+        { "o_invisible", f.opt_invisible },
+        { "o_grayscale", f.opt_grayscale },
+        { "o_prim_depth", f.opt_prim_depth },
+        { "o_textures", M_ARRAY(f.usedTextures, bool, 2) },
+        { "o_masks", M_ARRAY(f.used_masks, bool, 2) },
+        { "o_blend", M_ARRAY(f.used_blend, bool, 2) },
+        { "o_clamp", M_ARRAY(f.clamp, bool, 2, 2) },
+        { "o_inputs", f.numInputs },
+        { "o_do_mix", M_ARRAY(f.do_mix, bool, 2, 2) },
+        { "o_do_single", M_ARRAY(f.do_single, bool, 2, 2) },
+        { "o_do_multiply", M_ARRAY(f.do_multiply, bool, 2, 2) },
+        { "o_color_alpha_same", M_ARRAY(f.color_alpha_same, bool, 2) },
+        { "FILTER_THREE_POINT", 0 },
+        { "FILTER_LINEAR", 1 },
+        { "FILTER_NONE", 2 },
+        { "srgb_mode", false },
+        { "SHADER_0", 0 },
+        { "SHADER_INPUT_1", 1 },
+        { "SHADER_INPUT_2", 2 },
+        { "SHADER_INPUT_3", 3 },
+        { "SHADER_INPUT_4", 4 },
+        { "SHADER_INPUT_5", 5 },
+        { "SHADER_INPUT_6", 6 },
+        { "SHADER_INPUT_7", 7 },
+        { "SHADER_TEXEL0", 8 },
+        { "SHADER_TEXEL0A", 9 },
+        { "SHADER_TEXEL1", 10 },
+        { "SHADER_TEXEL1A", 11 },
+        { "SHADER_1", 12 },
+        { "SHADER_COMBINED", 13 },
+        { "SHADER_NOISE", 14 },
+        { "o_three_point_filtering", false },
+        { "append_formula", (InvokeFunc)HostAppendFormula },
+        { "update_floats", (InvokeFunc)HostUpdateFloats },
+        { "dk_debug_mode", 0 },
+        { "get_vertex_index", (InvokeFunc)HostGetVertexIndex },
+        { "GLSL_VERSION", "#version 130" },
+        { "attr", "varying" },
+        { "out", "varying" },
+        { "opengles", false },
+        { "core_opengl", false },
+        { "texture", "texture2D" },
+        { "vOutColor", "gl_FragColor" },
+        { "o_root_signature", include_root_signature },
+    };
+    try {
+        processor.populate(ctx);
+        processor.load(source);
+        *out = processor.process();
+    } catch (const std::exception& exc) {
+        std::fprintf(stderr, "prism failed for %s: %s\n", path.c_str(),
+                     exc.what());
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+#ifdef LUS_RENDER_SEMANTICS_LEGACY_CONTROL
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: %s <shader-root>\n", argv[0]);
+        return 2;
+    }
+    const std::string shader_root = argv[1];
+
+    // Original Fast3D option derivation for the post-intro D_801582C0 state
+    // (G_RM_OPA_SURF + G_AC_THRESHOLD): alpha threshold set, alpha output off.
+    FeatureSet post;
+    post.opt_alpha = false;
+    post.opt_alpha_threshold = true;
+    std::string deko_post;
+    Check(ProcessTemplate(TemplatePath(shader_root, Platform::Deko3d), post,
+                          false, &deko_post),
+          "negative control processes pre-fix fixture deko3d template");
+    Check(Contains(deko_post, "vOutColor = vec4(texel, 1.0);"),
+          "negative control: pre-fix fixture template writes opaque fallback without alpha");
+    Check(!Contains(deko_post, "if (texel.a < alpha_threshold) discard;"),
+          "negative control: pre-fix fixture template lacks dynamic threshold");
+    Check(!Contains(deko_post, "if (texel.a < 8.0 / 256.0) discard;"),
+          "negative control: pre-fix fixture template drops threshold when o_alpha is off");
+
+    FeatureSet prim_edge;
+    prim_edge.opt_alpha = true;
+    prim_edge.opt_texture_edge = true;
+    prim_edge.opt_alpha_threshold = true;
+    prim_edge.opt_prim_depth = true;
+    std::string deko_prim_edge;
+    Check(ProcessTemplate(TemplatePath(shader_root, Platform::Deko3d), prim_edge,
+                          false, &deko_prim_edge),
+          "negative control processes pre-fix fixture shader template");
+    Check(Contains(deko_prim_edge, "if (texel.a > 0.19)"),
+          "negative control: pre-fix fixture template uses 0.19 texture-edge cutoff");
+    Check(Contains(deko_prim_edge, "8.0 / 256.0"),
+          "negative control: pre-fix fixture template uses hardcoded threshold");
+
+    std::printf("NEGATIVE_CONTROL: %s checks=%d failures=%d\n",
+                g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
+
+#else
+
+namespace {
+
+FeatureSet FeaturesFromState(const Fast::N64RdpRenderState& s) {
+    FeatureSet f;
+    f.opt_alpha = s.alpha_compute;
+    f.opt_fog = s.fog;
+    f.opt_texture_edge = s.texture_edge;
+    f.opt_noise = s.noise;
+    f.opt_2cyc = s.two_cycle;
+    f.opt_alpha_threshold = s.alpha_threshold;
+    f.opt_invisible = s.invisible;
+    f.opt_grayscale = s.grayscale;
+    f.opt_prim_depth = s.prim_depth;
+    f.opt_blend = s.blend_enable;
+    return f;
+}
+
+void CheckOrderedStore(const std::string& shader, const char* compare,
+                       const char* store, const char* what) {
+    const size_t compare_at = shader.find(compare);
+    const size_t store_at = shader.find(store);
+    Check(compare_at != std::string::npos && store_at != std::string::npos &&
+              compare_at < store_at,
+          what);
+}
+
+void CheckThresholdShader(const char* label, Platform platform,
+                          const std::string& shader, bool expect_prim_depth,
+                          bool expect_texture_edge) {
+    char msg[256];
+    std::snprintf(msg, sizeof(msg), "%s: dynamic threshold compare present", label);
+    switch (platform) {
+        case Platform::Deko3d:
+        case Platform::OpenGL:
+        case Platform::DirectX: {
+            const char* compare = "if (texel.a < alpha_threshold) discard;";
+            const char* edge = "if (texel.a > 0.19) texel.a = 1.0; else discard;";
+            Check(Contains(shader, compare), msg);
+            Check(!Contains(shader, "8.0 / 256.0"),
+                  "threshold shader has no hardcoded 8/256");
+            Check(!Contains(shader, "vec4(texel, 1.0);"),
+                  "threshold shader does not force opaque output");
+            Check(!Contains(shader, "float4(texel, 1.0)"),
+                  "threshold shader does not force opaque float4 output");
+            if (expect_texture_edge) {
+                Check(Contains(shader, edge),
+                      "non-blended TEX_EDGE keeps coverage cutout approximation");
+                CheckOrderedStore(shader, compare, edge,
+                                  "alpha threshold discards before TEX_EDGE clamp");
+            } else {
+                Check(!Contains(shader, "> 0.19"),
+                      "non-TEX_EDGE threshold shader has no legacy 0.19 cutoff");
+            }
+            // Structural shader check: a rejected fragment takes the discard
+            // path before every color/depth store, so the GPU suppresses those
+            // writes and leaves destination color/depth untouched. This is a
+            // generated-shader check, not a fragment execution/readback.
+            if (platform == Platform::Deko3d) {
+                CheckOrderedStore(shader, compare, "vOutColor = texel;",
+                                  "threshold discard precedes deko3d color store");
+                if (expect_prim_depth) {
+                    CheckOrderedStore(shader, compare, "gl_FragDepth = prim_depth;",
+                                      "threshold discard precedes deko3d depth store");
+                }
+            } else if (platform == Platform::OpenGL) {
+                CheckOrderedStore(shader, compare, "gl_FragColor = texel;",
+                                  "threshold discard precedes OpenGL color store");
+                if (expect_prim_depth) {
+                    CheckOrderedStore(shader, compare, "gl_FragDepth = prim_depth;",
+                                      "threshold discard precedes OpenGL depth store");
+                }
+            } else {
+                CheckOrderedStore(shader, compare, "PSOutput output;",
+                                  "threshold discard precedes DirectX output block");
+                CheckOrderedStore(shader, compare, "output.color =",
+                                  "threshold discard precedes DirectX color store");
+                if (expect_prim_depth) {
+                    CheckOrderedStore(shader, compare, "output.depth = prim_depth;",
+                                      "threshold discard precedes DirectX depth store");
+                }
+            }
+            break;
+        }
+        case Platform::Metal: {
+            const char* compare =
+                "if (texel.w < drawUniforms.alpha_threshold) discard_fragment();";
+            const char* edge =
+                "if (texel.w > 0.19) texel.w = 1.0; else discard_fragment();";
+            Check(Contains(shader, compare), msg);
+            Check(!Contains(shader, "8.0 / 256.0"),
+                  "threshold shader has no hardcoded 8/256");
+            Check(!Contains(shader, "float4(texel, 1.0)"),
+                  "threshold shader does not force opaque output");
+            if (expect_texture_edge) {
+                Check(Contains(shader, edge),
+                      "non-blended TEX_EDGE keeps coverage cutout approximation");
+                CheckOrderedStore(shader, compare, edge,
+                                  "alpha threshold discards before TEX_EDGE clamp");
+            } else {
+                Check(!Contains(shader, "> 0.19"),
+                      "non-TEX_EDGE threshold shader has no legacy 0.19 cutoff");
+            }
+            CheckOrderedStore(shader, compare, "out.color =",
+                              "threshold discard precedes Metal color store");
+            if (expect_prim_depth) {
+                CheckOrderedStore(shader, compare,
+                                  "out.depth = drawUniforms.prim_depth;",
+                                  "threshold discard precedes Metal depth store");
+            }
+            break;
+        }
+    }
+    switch (platform) {
+        case Platform::Deko3d:
+            Check(Contains(shader, "float alpha_threshold;"),
+                  "deko3d FsParams exposes alpha_threshold");
+            break;
+        case Platform::OpenGL:
+            Check(Contains(shader, "uniform float alpha_threshold;"),
+                  "OpenGL shader exposes alpha_threshold uniform");
+            break;
+        case Platform::DirectX:
+            Check(Contains(shader, "float alpha_threshold;"),
+                  "DirectX shader exposes alpha_threshold");
+            break;
+        case Platform::Metal:
+            Check(Contains(shader, "float alpha_threshold;"),
+                  "Metal DrawUniforms exposes alpha_threshold");
+            break;
+    }
+}
+
+void CheckState(const char* label, uint32_t oml, uint32_t omh, bool grayscale,
+                bool alpha_compute, bool blend_enable, bool fog,
+                bool texture_edge, bool noise, bool two_cycle,
+                bool alpha_threshold, bool invisible, bool prim_depth) {
+    const Fast::N64RdpRenderState s =
+        Fast::n64_derive_rdp_state(oml, omh, grayscale);
+    char msg[256];
+    std::snprintf(msg, sizeof(msg), "%s: derived state flags", label);
+    Check(s.alpha_compute == alpha_compute && s.blend_enable == blend_enable &&
+              s.fog == fog && s.texture_edge == texture_edge &&
+              s.noise == noise && s.two_cycle == two_cycle &&
+              s.alpha_threshold == alpha_threshold &&
+              s.invisible == invisible && s.grayscale == grayscale &&
+              s.prim_depth == prim_depth,
+          msg);
+}
+
+void CheckAllTemplates(const char* label, const std::string& shader_root,
+                       const Fast::N64RdpRenderState& state, bool expect_threshold) {
+    const FeatureSet f = FeaturesFromState(state);
+    for (Platform platform :
+         { Platform::Deko3d, Platform::OpenGL, Platform::DirectX, Platform::Metal }) {
+        std::string out;
+        char path_label[128];
+        std::snprintf(path_label, sizeof(path_label), "%s/%d", label,
+                      static_cast<int>(platform));
+        Check(ProcessTemplate(TemplatePath(shader_root, platform), f, false, &out),
+              path_label);
+        if (expect_threshold) {
+            CheckThresholdShader(path_label, platform, out, state.prim_depth,
+                                 state.texture_edge);
+        } else {
+            Check(!Contains(out, "if (texel.a < alpha_threshold) discard;") &&
+                      !Contains(out, "if (texel.w < drawUniforms.alpha_threshold) discard_fragment();") &&
+                      !Contains(out, "8.0 / 256.0"),
+                  "non-threshold shader has no alpha threshold test");
+        }
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: %s <shader-root>\n", argv[0]);
+        return 2;
+    }
+    const std::string shader_root = argv[1];
+
+    // 1. Prim-depth mapping: N64 15-bit far depth must stay strictly below the
+    // 1.0 clear depth used by the deko3d/OpenGL depth clear.
+    const float far_depth = Fast::n64_prim_depth_to_clip(0x7FFF);
+    Check(Approx(far_depth, 32767.0f / 32768.0f),
+          "far prim depth is 32767/32768");
+    Check(far_depth < 1.0f,
+          "far prim depth passes strict-less test against clear depth 1.0");
+    Check(Approx(Fast::n64_prim_depth_to_clip(0xFFFF), far_depth),
+          "prim depth masks to 15 bits before normalization");
+    Check(Approx(Fast::n64_prim_depth_to_clip(0), 0.0f),
+          "near prim depth normalizes to 0");
+    Check(Approx(Fast::n64_prim_depth_to_clip(0xFDE8), 32232.0f / 32768.0f),
+          "sample prim depth 0xFDE8 normalizes in [0,1)");
+    Check(Fast::n64_prim_depth_to_clip(0x7DE8) <
+              Fast::n64_prim_depth_to_clip(0x7FFF),
+          "intermediate prim depth is nearer than far prim depth");
+
+    // 2. Alpha compare is independent of blending and thresholds against
+    // blend_color.a (0..255), passing alpha >= threshold.
+    Check(Approx(Fast::n64_alpha_threshold_from_blend_color(0), 0.0f),
+          "blend alpha 0 -> threshold 0");
+    Check(Approx(Fast::n64_alpha_threshold_from_blend_color(2), 2.0f / 255.0f),
+          "blend alpha 2 -> threshold 2/255");
+    Check(Approx(Fast::n64_alpha_threshold_from_blend_color(255), 1.0f),
+          "blend alpha 255 -> threshold 1");
+    Check(Approx(Fast::n64_alpha_threshold_from_blend_color(128), 128.0f / 255.0f),
+          "blend alpha 128 -> threshold 128/255");
+    Check(!Fast::n64_alpha_compare_passes(0.0f, 2),
+          "alpha 0 fails threshold 2/255 (nonzero RGB cutout)");
+    Check(!Fast::n64_alpha_compare_passes(1.0f / 255.0f, 2),
+          "alpha 1/255 fails threshold 2/255");
+    Check(Fast::n64_alpha_compare_passes(2.0f / 255.0f, 2),
+          "alpha 2/255 passes threshold 2/255");
+    Check(Fast::n64_alpha_compare_passes(0.0f, 0),
+          "alpha 0 passes threshold 0 (>= semantics)");
+    Check(!Fast::n64_alpha_compare_passes(0.0f, 1),
+          "alpha 0 fails threshold 1/255");
+    Check(Fast::n64_alpha_compare_passes(1.0f / 255.0f, 1),
+          "alpha 1/255 passes threshold 1/255");
+    Check(!Fast::n64_alpha_compare_passes(127.0f / 255.0f, 128),
+          "alpha 127/255 fails threshold 128/255");
+    Check(Fast::n64_alpha_compare_passes(128.0f / 255.0f, 128),
+          "alpha 128/255 passes threshold 128/255");
+    Check(Fast::n64_alpha_compare_passes(129.0f / 255.0f, 128),
+          "alpha 129/255 passes threshold 128/255");
+    Check(Fast::n64_alpha_compare_passes(0.5f, 0x14),
+          "alpha 0.5 passes blend alpha 0x14");
+    Check(!Fast::n64_alpha_compare_passes(0.5f, 0x80),
+          "alpha 0.5 fails blend alpha 0x80 (128/255)");
+    Check(Fast::n64_alpha_compare_passes(1.0f, 2),
+          "fully opaque texel passes threshold 2/255");
+    Check(Fast::n64_alpha_compare_passes(1.0f, 255),
+          "fully opaque texel passes maximum threshold");
+    Check(!Fast::n64_alpha_compare_passes(0.0f, 0x14),
+          "transparent texel fails blend alpha 0x14");
+    Check(Fast::n64_alpha_compare_passes(64.0f / 255.0f, 0x14),
+          "intermediate alpha 64/255 passes threshold 0x14");
+    Check(!Fast::n64_alpha_compare_passes(64.0f / 255.0f, 0x80),
+          "intermediate alpha 64/255 fails threshold 0x80");
+    Check(Fast::n64_alpha_compare_passes(192.0f / 255.0f, 0x80),
+          "intermediate alpha 192/255 passes threshold 0x80");
+
+    // 3. Option derivation for representative N64 RDP states and regression-matrix cases.
+    // G_CYC_1CYCLE is 0 at G_MDSFT_CYCLETYPE; G_CYC_2CYCLE is 1 << 20.
+    const uint32_t one_cycle = 0;
+    const uint32_t two_cycle = G_CYC_2CYCLE;
+
+    CheckState("TEX_EDGE+AC_THRESHOLD+ZS_PRIM", 0x55307Du, one_cycle, false,
+               true, false, false, true, false, false, true, false, true);
+    CheckState("OPA_SURF+AC_THRESHOLD", 0x0C084001u, one_cycle, false,
+               true, false, false, false, false, false, true, false, false);
+    CheckState("OPA_SURF+AC_THRESHOLD+ZS_PRIM", 0x0C084005u, one_cycle, false,
+               true, false, false, false, false, false, true, false, true);
+    CheckState("2-cycle FOG_SHADE_A+TEX_EDGE2+AC_THRESHOLD", 0xC8113079u,
+               two_cycle, false, true, false, true, true, false, true, true,
+               false, false);
+    CheckState("2-cycle opaque AC_NONE", 0xC8112038u, two_cycle, false,
+               false, false, true, false, false, true, false, false, false);
+    CheckState("2-cycle opaque AC_THRESHOLD", 0xC8112039u, two_cycle, false,
+               true, false, true, false, false, true, true, false, false);
+    CheckState("2-cycle XLU AC_NONE", 0xC81049D8u, two_cycle, false,
+               true, true, true, false, false, true, false, false, false);
+    CheckState("2-cycle XLU AC_THRESHOLD", 0xC81049D9u, two_cycle, false,
+               true, true, true, false, false, true, true, false, false);
+    CheckState("TEX_EDGE AC_NONE (legacy 0.19 fallback)", 0x553078u, one_cycle,
+               false, true, false, false, true, false, false, false, false,
+               false);
+    const uint32_t tex_edge_threshold_mode =
+        G_RM_TEX_EDGE | G_RM_TEX_EDGE2 | G_AC_THRESHOLD;
+    CheckState("TEX_EDGE + AC_THRESHOLD (threshold-0 menu strip)", tex_edge_threshold_mode,
+               one_cycle, false, true, false, false, true, false, false, true,
+               false, false);
+    CheckState("AC_DITHER + AC threshold bits", 0x0C084003u, one_cycle, false,
+               true, false, false, false, true, false, false, false, false);
+    CheckState("CVG_X_ALPHA + XLU blend (edge cutout)", G_RM_AA_ZB_XLU_LINE | G_RM_AA_ZB_XLU_LINE2,
+               one_cycle, false, true, true, false, false, false, false, true,
+               false, false);
+    CheckState("invisible blender", 0x03110000u, one_cycle, false,
+               true, false, false, false, false, false, false, true, false);
+    const Fast::N64RdpRenderState blend_color_fog =
+        Fast::n64_derive_rdp_state(0x80000000u, one_cycle, false);
+    Check(blend_color_fog.fog && blend_color_fog.blend_color_fog,
+          "G_BL_CLR_BL derives fog + blend-color-fog state");
+    Check(!blend_color_fog.alpha_compute && !blend_color_fog.blend_enable,
+          "blend-color-fog without AC/alpha blend needs no alpha computation");
+    CheckState("grayscale flag", 0x0C084001u, one_cycle, true,
+               true, false, false, false, false, false, true, false, false);
+
+    // 4. Real SDK shader templates processed by Prism.
+    const Fast::N64RdpRenderState prim_edge =
+        Fast::n64_derive_rdp_state(0x55307Du, one_cycle, false);
+    const Fast::N64RdpRenderState cutout_state =
+        Fast::n64_derive_rdp_state(0x0C084001u, one_cycle, false);
+    const Fast::N64RdpRenderState tex_edge_only =
+        Fast::n64_derive_rdp_state(0x553078u, one_cycle, false);
+    const Fast::N64RdpRenderState tex_edge_threshold =
+        Fast::n64_derive_rdp_state(tex_edge_threshold_mode, one_cycle, false);
+    const Fast::N64RdpRenderState xlu_no_threshold =
+        Fast::n64_derive_rdp_state(0xC81049D8u, two_cycle, false);
+    const Fast::N64RdpRenderState xlu_threshold =
+        Fast::n64_derive_rdp_state(0xC81049D9u, two_cycle, false);
+    const Fast::N64RdpRenderState opaque_no_threshold =
+        Fast::n64_derive_rdp_state(0xC8112038u, two_cycle, false);
+
+    CheckAllTemplates("cutout_state", shader_root, cutout_state, true);
+    CheckAllTemplates("prim_edge", shader_root, prim_edge, true);
+    CheckAllTemplates("tex_edge_threshold0", shader_root, tex_edge_threshold, true);
+    CheckAllTemplates("xlu_threshold", shader_root, xlu_threshold, true);
+    CheckAllTemplates("tex_edge_only", shader_root, tex_edge_only, false);
+    CheckAllTemplates("xlu_no_threshold", shader_root, xlu_no_threshold, false);
+    CheckAllTemplates("opaque_no_threshold", shader_root, opaque_no_threshold, false);
+
+    // Prim-depth+edge deko3d fragment shader keeps prim depth and exact threshold
+    // cutout; legacy TEX_EDGE-only keeps the 0.19 approximation.
+    {
+        std::string prim_edge_deko;
+        Check(ProcessTemplate(TemplatePath(shader_root, Platform::Deko3d),
+                              FeaturesFromState(prim_edge), false, &prim_edge_deko),
+              "prim_edge deko3d fragment processes");
+        Check(Contains(prim_edge_deko, "gl_FragDepth = prim_depth;"),
+              "prim_edge fragment writes prim_depth");
+        CheckOrderedStore(prim_edge_deko,
+                          "if (texel.a < alpha_threshold) discard;",
+                          "if (texel.a > 0.19) texel.a = 1.0; else discard;",
+                          "prim_edge threshold check precedes legacy 0.19 edge cutoff");
+        Check(Contains(prim_edge_deko, "in vec4 vInput1;"),
+              "prim_edge alpha-compute path carries vec4 alpha input");
+        std::string prim_edge_deko_vs;
+        Check(ProcessTemplate(TemplatePath(shader_root, Platform::Deko3d),
+                              FeaturesFromState(prim_edge), true, &prim_edge_deko_vs),
+              "prim_edge deko3d vertex processes");
+        Check(Contains(prim_edge_deko_vs, "in vec4 aInput1;"),
+              "prim_edge vertex attribute layout uses vec4 for alpha");
+    }
+    {
+        std::string edge_deko;
+        Check(ProcessTemplate(TemplatePath(shader_root, Platform::Deko3d),
+                              FeaturesFromState(tex_edge_only), false, &edge_deko),
+              "TEX_EDGE-only deko3d fragment processes");
+        Check(Contains(edge_deko,
+                       "if (texel.a > 0.19) texel.a = 1.0; else discard;"),
+              "TEX_EDGE-only keeps legacy 0.19 fallback");
+        Check(!Contains(edge_deko, "if (texel.a < alpha_threshold) discard;"),
+              "TEX_EDGE-only has no threshold test");
+    }
+    {
+        std::string opaque_deko;
+        Check(ProcessTemplate(TemplatePath(shader_root, Platform::Deko3d),
+                              FeaturesFromState(opaque_no_threshold), false,
+                              &opaque_deko),
+              "AC_NONE opaque fragment processes");
+        Check(!Contains(opaque_deko, "if (texel.a < alpha_threshold) discard;"),
+              "AC_NONE opaque shader has no threshold discard");
+        Check(Contains(opaque_deko, "vOutColor = vec4(texel, 1.0);"),
+              "AC_NONE opaque shader keeps opaque output path");
+    }
+
+    // 5. State transitions and repeated shader selection/cache reuse: the same
+    // synthetic option fixture is processed across opaque -> cutout (blend off)
+    // -> translucent -> cutout+prim-depth -> translucent+threshold -> cutout
+    // again; returning to a state produces byte-identical shader source and no
+    // threshold/no-blend state leaks into a different variant.
+    {
+        const FeatureSet opaque_f = FeaturesFromState(opaque_no_threshold);
+        const FeatureSet cutout_f = FeaturesFromState(cutout_state);
+        const FeatureSet xlu_f = FeaturesFromState(xlu_no_threshold);
+        const FeatureSet prim_edge_f = FeaturesFromState(prim_edge);
+        const FeatureSet xlu_threshold_f = FeaturesFromState(xlu_threshold);
+        const FeatureSet* sequence[] = {
+            &opaque_f, &cutout_f, &xlu_f, &prim_edge_f, &xlu_threshold_f,
+            &cutout_f, &opaque_f,
+        };
+        std::string first_opaque, first_cutout, first_xlu, first_prim_edge;
+        std::string last_opaque, last_cutout;
+        for (size_t i = 0; i < sizeof(sequence) / sizeof(sequence[0]); ++i) {
+            std::string shader;
+            Check(ProcessTemplate(TemplatePath(shader_root, Platform::Deko3d),
+                                  *sequence[i], false, &shader),
+                  "state-transition deko3d fragment processes");
+            const bool threshold = Contains(
+                shader, "if (texel.a < alpha_threshold) discard;");
+            const bool texedge = Contains(shader, "if (texel.a > 0.19)");
+            if (i == 0) first_opaque = shader;
+            if (i == 1) { first_cutout = shader; Check(threshold && !texedge, "cutout transition uses threshold without 0.19"); }
+            if (i == 2) { first_xlu = shader; Check(!threshold, "translucent transition has no threshold"); }
+            if (i == 3) {
+                first_prim_edge = shader;
+                Check(threshold && texedge, "prim_edge transition uses threshold + TEX_EDGE cutoff");
+                CheckOrderedStore(shader,
+                                  "if (texel.a < alpha_threshold) discard;",
+                                  "if (texel.a > 0.19) texel.a = 1.0; else discard;",
+                                  "prim_edge transition threshold precedes edge cutoff");
+            }
+            if (i == 4) {
+                Check(threshold, "translucent threshold transition uses threshold");
+                Check(Contains(shader, "in vec4 vInput1;"),
+                      "translucent threshold keeps alpha input");
+            }
+            if (i == 5) {
+                last_cutout = shader;
+                Check(shader == first_cutout,
+                      "returning to cutout reuses identical shader source");
+            }
+            if (i == 6) {
+                last_opaque = shader;
+                Check(shader == first_opaque,
+                      "returning to opaque reuses identical shader source");
+            }
+        }
+        Check(first_opaque != first_cutout &&
+                  first_cutout != first_xlu &&
+                  first_xlu != first_prim_edge,
+              "opaque/cutout/translucent/prim_edge shader variants stay distinct");
+        Check(Contains(first_opaque, "vOutColor = vec4(texel, 1.0);") &&
+                  Contains(first_opaque, "in vec3 vInput1;"),
+              "opaque state uses vec3 inputs and opaque output");
+        Check(Contains(first_cutout, "in vec4 vInput1;"),
+              "cutout fragment uses vec4 alpha varying");
+        Check(Contains(first_xlu, "in vec4 vInput1;") &&
+                  !Contains(first_xlu, "discard"),
+              "translucent AC_NONE keeps alpha inputs without threshold discard");
+        Check(last_opaque == first_opaque && last_cutout == first_cutout,
+              "repeated state selection is deterministic");
+        // Vertex attribute layout is also driven by alpha computation: opaque
+        // states carry vec3 inputs, cutout/translucent states carry vec4.
+        for (const FeatureSet* state : sequence) {
+            std::string vs;
+            Check(ProcessTemplate(TemplatePath(shader_root, Platform::Deko3d),
+                                  *state, true, &vs),
+                  "state-transition deko3d vertex processes");
+            if (state == &opaque_f) {
+                Check(Contains(vs, "in vec3 aInput1;") &&
+                          !Contains(vs, "in vec4 aInput1;"),
+                      "opaque vertex layout uses vec3 input");
+            } else {
+                Check(Contains(vs, "in vec4 aInput1;"),
+                      "alpha-compute vertex layout uses vec4 input");
+            }
+        }
+    }
+
+    std::printf("RESULT: %s checks=%d failures=%d\n",
+                g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
+
+#endif

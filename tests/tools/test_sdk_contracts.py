@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Source-contract tests for SDK-owned Fast3D semantics and independence."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import unittest
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+
+
+def read(rel: str) -> str:
+    return (REPO / rel).read_text(encoding="utf-8")
+
+
+class SdkContractTests(unittest.TestCase):
+    def test_n64_rdp_helper_contract(self):
+        helper = read("include/fast/n64_rdp.h")
+        for needle in ("n64_prim_depth_to_clip", "32768.0f",
+                       "n64_alpha_threshold_from_blend_color", "255.0f",
+                       "n64_alpha_compare_passes", "n64_derive_rdp_state",
+                       "alpha_compute", "blend_enable", "alpha_threshold",
+                       "texture_edge"):
+            self.assertIn(needle, helper)
+        self.assertNotIn("32767.0f", helper)
+
+    def test_interpreter_contract(self):
+        interp = read("src/fast/interpreter.cpp")
+        for needle in ("n64_derive_rdp_state", "n64_prim_depth_to_clip",
+                       "n64_alpha_threshold_from_blend_color",
+                       "SetUseAlpha(flags.blend_enable)", "SHADER_OPT(BLEND_ENABLE)",
+                       "flags.alpha_compute", "key.shader_id = 0",
+                       "SetAlphaThreshold"):
+            self.assertIn(needle, interp)
+        handler_start = interp.index("bool gfx_set_prim_depth_handler_rdp")
+        handler_end = interp.index("bool gfx_geometry_mode_handler_f3dex2", handler_start)
+        handler = interp[handler_start:handler_end]
+        self.assertLess(handler.index("gfx->Flush();"),
+                        handler.index("gfx->mRdp->prim_depth = depth;"))
+        blend_start = interp.index("void Interpreter::GfxDpSetBlendColor(")
+        blend_end = interp.index("\n}\n", blend_start)
+        blend = interp[blend_start:blend_end]
+        self.assertLess(blend.index("Flush();"), blend.index("mRdp->blend_color.r = r;"))
+
+    def test_shader_key_layout_contract(self):
+        header = read("include/fast/interpreter.h")
+        for needle in ("BLEND_ENABLE", "SHADER_ID_SHIFT = 18", "opt_blend",
+                       "ShaderIdUnmask(uint64_t id)"):
+            self.assertIn(needle, header)
+        self.assertNotIn("PRISM_SHADER", header)
+        api = read("include/fast/backends/gfx_rendering_api.h")
+        for needle in ("SetAlphaThreshold", "mCurrentAlphaThreshold", "mAlphaThresholdDirty"):
+            self.assertIn(needle, api)
+        dx = read("src/fast/backends/gfx_direct3d11.cpp")
+        metal = read("src/fast/backends/gfx_metal.cpp")
+        ogl = read("src/fast/backends/gfx_opengl.cpp")
+        deko = read("src/fast/backends/gfx_deko3d.cpp")
+        self.assertIn("opt_blend", dx)
+        self.assertIn("opt_blend", metal)
+        for text in (dx, metal, ogl, deko):
+            self.assertIn("SetAlphaThreshold", text)
+
+    def test_templates_use_dynamic_threshold_and_drop_hardcoded_cutoffs(self):
+        expected = {
+            "src/fast/shaders/deko3d/default.shader.glsl":
+                "if (texel.a < alpha_threshold) discard;",
+            "src/fast/shaders/opengl/default.shader.glsl":
+                "if (texel.a < alpha_threshold) discard;",
+            "src/fast/shaders/directx/default.shader.hlsl":
+                "if (texel.a < alpha_threshold) discard;",
+            "src/fast/shaders/metal/default.shader.metal":
+                "if (texel.w < drawUniforms.alpha_threshold) discard_fragment();",
+        }
+        for rel, needle in expected.items():
+            text = read(rel)
+            self.assertIn(needle, text, rel)
+            self.assertNotIn("8.0 / 256.0", text, rel)
+            self.assertIn("0.19", text, rel)
+        deko = read("src/fast/shaders/deko3d/default.shader.glsl")
+        self.assertLess(deko.index("alpha_threshold"),
+                        deko.index("if (texel.a > 0.19)"))
+
+    def test_render_diagnostics_compile_option_defaults_off(self):
+        root = read("CMakeLists.txt")
+        match = re.search(r"option\(LUS_ENABLE_RENDER_DIAGNOSTICS[^\n]*\)", root)
+        self.assertIsNotNone(match)
+        self.assertIn(" OFF)", match.group(0))
+        fast = read("src/fast/CMakeLists.txt")
+        self.assertIn('list(FILTER Source_Files__TopLevel EXCLUDE REGEX "^render_diagnostics\\\\.cpp$")', fast)
+        self.assertIn("if(LUS_ENABLE_RENDER_DIAGNOSTICS)", fast)
+
+    def test_sdk_source_contains_no_game_specific_identifiers(self):
+        patterns = [re.compile(r"SSSV", re.IGNORECASE), re.compile(r"sssvnx", re.IGNORECASE)]
+        roots = ["include", "src", "cmake", "tools", "CMakeLists.txt"]
+        hits = []
+        for root in roots:
+            path = REPO / root
+            files = [path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file())
+            for file in files:
+                if file.suffix in (".o", ".a", ".elf", ".png", ".jpg", ".dksh"):
+                    continue
+                if "__pycache__" in file.parts or file.name.endswith(".pyc"):
+                    continue
+                try:
+                    text = file.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    continue
+                for pattern in patterns:
+                    if pattern.search(text):
+                        hits.append(f"{file.relative_to(REPO)}: {pattern.pattern}")
+        self.assertEqual(hits, [], "SDK must not carry game-specific identifiers")
+
+
+if __name__ == "__main__":
+    unittest.main()
