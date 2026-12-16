@@ -1,4 +1,5 @@
 include(FetchContent)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
 #=================== SDL2 ===================
 # switch-sdl2 from devkitPro portlibs
@@ -22,16 +23,24 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/extern/uam ${CMAKE_BINARY_DIR}/uam 
 # OpenGL fallback): the same symbols twice, from two different Mesa versions. Partially link uam
 # into one object and rename everything it defines except its API (uam::*). Renaming (rather than
 # localizing) also renames COMDAT group signatures, so the linker never merges uam's inline
-# functions/vtables with libEGL's.
+# functions/vtables with libEGL's. tools/uam_symbol_rename.py builds the rename list from the real
+# nm/readelf output without a POSIX shell pipeline.
 set(DKP_BIN ${DEVKITPRO}/devkitA64/bin)
+set(UAM_ALL_OBJ ${CMAKE_BINARY_DIR}/uam/uam_all.o)
 set(UAM_LOCAL_OBJ ${CMAKE_BINARY_DIR}/uam/uam_local.o)
+set(UAM_RENAME_TXT ${CMAKE_BINARY_DIR}/uam/uam_rename.txt)
 add_custom_command(
     OUTPUT ${UAM_LOCAL_OBJ}
-    COMMAND ${DKP_BIN}/aarch64-none-elf-ld -r --whole-archive $<TARGET_FILE:uamlib> -o ${CMAKE_BINARY_DIR}/uam/uam_all.o
-    COMMAND sh -c "${DKP_BIN}/aarch64-none-elf-nm --defined-only -g ${CMAKE_BINARY_DIR}/uam/uam_all.o | awk '{print $3}' | grep -v '^_ZN3uam' | awk '{print $1 \" uamp_\" $1}' > ${CMAKE_BINARY_DIR}/uam/uam_rename.txt"
-    COMMAND ${DKP_BIN}/aarch64-none-elf-objcopy --redefine-syms=${CMAKE_BINARY_DIR}/uam/uam_rename.txt
-            ${CMAKE_BINARY_DIR}/uam/uam_all.o ${UAM_LOCAL_OBJ}
-    DEPENDS uamlib
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/uam
+    COMMAND ${DKP_BIN}/aarch64-none-elf-ld -r --whole-archive $<TARGET_FILE:uamlib> -o ${UAM_ALL_OBJ}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/uam_symbol_rename.py
+            --bin-dir ${DKP_BIN}
+            --object ${UAM_ALL_OBJ}
+            --output ${UAM_RENAME_TXT}
+    COMMAND ${DKP_BIN}/aarch64-none-elf-objcopy
+            "--redefine-syms=${UAM_RENAME_TXT}"
+            ${UAM_ALL_OBJ} ${UAM_LOCAL_OBJ}
+    DEPENDS uamlib ${CMAKE_CURRENT_SOURCE_DIR}/tools/uam_symbol_rename.py
     COMMENT "Renaming uam's private Mesa symbols"
     VERBATIM
 )
