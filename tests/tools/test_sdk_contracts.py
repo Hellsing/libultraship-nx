@@ -63,25 +63,34 @@ class SdkContractTests(unittest.TestCase):
         for text in (dx, metal, ogl, deko):
             self.assertIn("SetAlphaThreshold", text)
 
-    def test_templates_use_dynamic_threshold_and_drop_hardcoded_cutoffs(self):
+    def test_templates_use_captured_alpha_for_dynamic_threshold(self):
         expected = {
             "src/fast/shaders/deko3d/default.shader.glsl":
-                "if (texel.a < alpha_threshold) discard;",
+                "if (alpha_compare < alpha_threshold) discard;",
             "src/fast/shaders/opengl/default.shader.glsl":
-                "if (texel.a < alpha_threshold) discard;",
+                "if (alpha_compare < alpha_threshold) discard;",
             "src/fast/shaders/directx/default.shader.hlsl":
-                "if (texel.a < alpha_threshold) discard;",
+                "if (alpha_compare < alpha_threshold) discard;",
             "src/fast/shaders/metal/default.shader.metal":
-                "if (texel.w < drawUniforms.alpha_threshold) discard_fragment();",
+                "if (alpha_compare < drawUniforms.alpha_threshold) discard_fragment();",
         }
         for rel, needle in expected.items():
             text = read(rel)
+            self.assertIn("float alpha_compare = 0.0;", text, rel)
+            self.assertIn("alpha_compare = texel.", text, rel)
+            self.assertIn("alpha_compare = WRAP(alpha_compare, -0.51, 1.51);", text, rel)
+            self.assertIn("alpha_compare = clamp(alpha_compare, 0.0, 1.0);", text, rel)
             self.assertIn(needle, text, rel)
+            self.assertNotIn("if (texel.a < alpha_threshold) discard;", text, rel)
+            self.assertNotIn("if (texel.w < drawUniforms.alpha_threshold) discard_fragment();", text, rel)
             self.assertNotIn("8.0 / 256.0", text, rel)
             self.assertIn("0.19", text, rel)
-        deko = read("src/fast/shaders/deko3d/default.shader.glsl")
-        self.assertLess(deko.index("alpha_threshold"),
-                        deko.index("if (texel.a > 0.19)"))
+            self.assertLess(text.index("alpha_compare = texel."),
+                            text.index("alpha_compare = WRAP("))
+            self.assertLess(text.index("alpha_compare = WRAP("),
+                            text.index("alpha_compare <"))
+            self.assertLess(text.index("alpha_compare <"),
+                            text.index("> 0.19"))
 
     def test_render_diagnostics_compile_option_defaults_off(self):
         root = read("CMakeLists.txt")

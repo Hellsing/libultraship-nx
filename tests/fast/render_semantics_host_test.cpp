@@ -212,7 +212,7 @@ int main(int argc, char** argv) {
           "negative control processes pre-fix fixture deko3d template");
     Check(Contains(deko_post, "vOutColor = vec4(texel, 1.0);"),
           "negative control: pre-fix fixture template writes opaque fallback without alpha");
-    Check(!Contains(deko_post, "if (texel.a < alpha_threshold) discard;"),
+    Check(!Contains(deko_post, "if (alpha_compare < alpha_threshold) discard;"),
           "negative control: pre-fix fixture template lacks dynamic threshold");
     Check(!Contains(deko_post, "if (texel.a < 8.0 / 256.0) discard;"),
           "negative control: pre-fix fixture template drops threshold when o_alpha is off");
@@ -273,7 +273,7 @@ void CheckThresholdShader(const char* label, Platform platform,
         case Platform::Deko3d:
         case Platform::OpenGL:
         case Platform::DirectX: {
-            const char* compare = "if (texel.a < alpha_threshold) discard;";
+            const char* compare = "if (alpha_compare < alpha_threshold) discard;";
             const char* edge = "if (texel.a > 0.19) texel.a = 1.0; else discard;";
             Check(Contains(shader, compare), msg);
             Check(!Contains(shader, "8.0 / 256.0"),
@@ -323,7 +323,7 @@ void CheckThresholdShader(const char* label, Platform platform,
         }
         case Platform::Metal: {
             const char* compare =
-                "if (texel.w < drawUniforms.alpha_threshold) discard_fragment();";
+                "if (alpha_compare < drawUniforms.alpha_threshold) discard_fragment();";
             const char* edge =
                 "if (texel.w > 0.19) texel.w = 1.0; else discard_fragment();";
             Check(Contains(shader, compare), msg);
@@ -402,8 +402,8 @@ void CheckAllTemplates(const char* label, const std::string& shader_root,
             CheckThresholdShader(path_label, platform, out, state.prim_depth,
                                  state.texture_edge);
         } else {
-            Check(!Contains(out, "if (texel.a < alpha_threshold) discard;") &&
-                      !Contains(out, "if (texel.w < drawUniforms.alpha_threshold) discard_fragment();") &&
+            Check(!Contains(out, "if (alpha_compare < alpha_threshold) discard;") &&
+                      !Contains(out, "if (alpha_compare < drawUniforms.alpha_threshold) discard_fragment();") &&
                       !Contains(out, "8.0 / 256.0"),
                   "non-threshold shader has no alpha threshold test");
         }
@@ -478,6 +478,67 @@ void TestFirstCycleAlphaPreservation() {
               "gfx_cc_get_features derives 2-cycle dither options");
         Check(!features.opt_alpha_threshold,
               "gfx_cc_get_features keeps threshold off for dither mode");
+    }
+}
+
+void TestTwoCycleAlphaCompareReference(const std::string& shader_root) {
+    FeatureSet f;
+    f.opt_alpha = true;
+    f.opt_2cyc = true;
+    f.opt_alpha_threshold = true;
+    f.opt_texture_edge = false;
+    f.usedTextures[0] = true;
+    f.usedTextures[1] = false;
+    f.numInputs = 1;
+    for (Platform platform : { Platform::Deko3d, Platform::OpenGL, Platform::DirectX, Platform::Metal }) {
+        std::string out;
+        Check(ProcessTemplate(TemplatePath(shader_root, platform), f, false, &out),
+              "two-cycle AC_THRESHOLD template processes");
+        const bool metal = platform == Platform::Metal;
+        const char* declaration = "float alpha_compare = 0.0;";
+        const char* capture = metal ? "alpha_compare = texel.w;" : "alpha_compare = texel.a;";
+        const char* wrap = "alpha_compare = WRAP(alpha_compare, -0.51, 1.51);";
+        const char* clamp = "alpha_compare = clamp(alpha_compare, 0.0, 1.0);";
+        const char* compare = metal
+                                  ? "if (alpha_compare < drawUniforms.alpha_threshold) discard_fragment();"
+                                  : "if (alpha_compare < alpha_threshold) discard;";
+        const char* output_store = metal ? "out.color = texel;"
+                                     : (platform == Platform::OpenGL ? "gl_FragColor = texel;"
+                                                                    : "vOutColor = texel;");
+        const char* dx_output_store = "output.color = texel;";
+        Check(Contains(out, declaration), "two-cycle compare declares alpha_compare");
+        Check(Contains(out, capture), "two-cycle compare captures cycle-0 alpha");
+        Check(Contains(out, wrap) && Contains(out, clamp),
+              "two-cycle compare wraps and clamps the captured alpha reference");
+        Check(Contains(out, compare), "two-cycle compare tests captured alpha reference");
+        Check(!Contains(out, "if (texel.a < alpha_threshold) discard;") &&
+                  !Contains(out, "if (texel.a < alpha_threshold) discard_fragment();") &&
+                  !Contains(out, "if (texel.w < drawUniforms.alpha_threshold) discard_fragment();"),
+              "two-cycle compare does not use final texel alpha");
+        Check(!Contains(out, "texel.a = alpha_compare") &&
+                  !Contains(out, "texel.w = alpha_compare") &&
+                  !Contains(out, "texel = alpha_compare"),
+              "two-cycle compare does not overwrite final-cycle texel with cycle-0 alpha");
+
+        const size_t p_capture = out.find(capture);
+        const size_t p_wrap = out.find(wrap);
+        const size_t p_clamp = out.find(clamp);
+        const size_t p_compare = out.find(compare);
+        const size_t p_store = platform == Platform::DirectX ? out.find(dx_output_store)
+                                                             : out.find(output_store);
+        Check(p_capture != std::string::npos && p_wrap != std::string::npos &&
+                  p_clamp != std::string::npos && p_compare != std::string::npos &&
+                  p_store != std::string::npos,
+              "two-cycle compare and final output store are present");
+        Check(p_capture < p_wrap && p_wrap < p_clamp && p_clamp < p_compare,
+              "two-cycle alpha reference is wrapped/clamped before compare");
+        Check(p_compare < p_store,
+              "two-cycle compare precedes final-cycle output store");
+        const size_t first_assign = out.find("texel = vec4(0.0);");
+        const size_t second_assign = out.find("texel = vec4(0.0);", first_assign + 1);
+        Check(first_assign != std::string::npos && second_assign != std::string::npos &&
+                  first_assign < p_capture && p_capture < second_assign,
+              "two-cycle alpha capture occurs after cycle 0 and before cycle 1");
     }
 }
 
@@ -632,7 +693,7 @@ int main(int argc, char** argv) {
         Check(Contains(prim_edge_deko, "gl_FragDepth = prim_depth;"),
               "prim_edge fragment writes prim_depth");
         CheckOrderedStore(prim_edge_deko,
-                          "if (texel.a < alpha_threshold) discard;",
+                          "if (alpha_compare < alpha_threshold) discard;",
                           "if (texel.a > 0.19) texel.a = 1.0; else discard;",
                           "prim_edge threshold check precedes legacy 0.19 edge cutoff");
         Check(Contains(prim_edge_deko, "in vec4 vInput1;"),
@@ -652,7 +713,7 @@ int main(int argc, char** argv) {
         Check(Contains(edge_deko,
                        "if (texel.a > 0.19) texel.a = 1.0; else discard;"),
               "TEX_EDGE-only keeps legacy 0.19 fallback");
-        Check(!Contains(edge_deko, "if (texel.a < alpha_threshold) discard;"),
+        Check(!Contains(edge_deko, "if (alpha_compare < alpha_threshold) discard;"),
               "TEX_EDGE-only has no threshold test");
     }
     {
@@ -661,7 +722,7 @@ int main(int argc, char** argv) {
                               FeaturesFromState(opaque_no_threshold), false,
                               &opaque_deko),
               "AC_NONE opaque fragment processes");
-        Check(!Contains(opaque_deko, "if (texel.a < alpha_threshold) discard;"),
+        Check(!Contains(opaque_deko, "if (alpha_compare < alpha_threshold) discard;"),
               "AC_NONE opaque shader has no threshold discard");
         Check(Contains(opaque_deko, "vOutColor = vec4(texel, 1.0);"),
               "AC_NONE opaque shader keeps opaque output path");
@@ -690,7 +751,7 @@ int main(int argc, char** argv) {
                                   *sequence[i], false, &shader),
                   "state-transition deko3d fragment processes");
             const bool threshold = Contains(
-                shader, "if (texel.a < alpha_threshold) discard;");
+                shader, "if (alpha_compare < alpha_threshold) discard;");
             const bool texedge = Contains(shader, "if (texel.a > 0.19)");
             if (i == 0) first_opaque = shader;
             if (i == 1) { first_cutout = shader; Check(threshold && !texedge, "cutout transition uses threshold without 0.19"); }
@@ -699,7 +760,7 @@ int main(int argc, char** argv) {
                 first_prim_edge = shader;
                 Check(threshold && texedge, "prim_edge transition uses threshold + TEX_EDGE cutoff");
                 CheckOrderedStore(shader,
-                                  "if (texel.a < alpha_threshold) discard;",
+                                  "if (alpha_compare < alpha_threshold) discard;",
                                   "if (texel.a > 0.19) texel.a = 1.0; else discard;",
                                   "prim_edge transition threshold precedes edge cutoff");
             }
@@ -752,6 +813,7 @@ int main(int argc, char** argv) {
     }
 
     TestFirstCycleAlphaPreservation();
+    TestTwoCycleAlphaCompareReference(shader_root);
 
     std::printf("RESULT: %s checks=%d failures=%d\n",
                 g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
