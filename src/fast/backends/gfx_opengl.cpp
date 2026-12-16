@@ -73,6 +73,7 @@ void GfxRenderingAPIOGL::SetUniforms(ShaderProgram* prg) const {
 
 void GfxRenderingAPIOGL::SetPerDrawUniforms() {
     glUniform1f(mCurrentShaderProgram->prim_depth_location, mCurrentPrimDepth);
+    glUniform1f(mCurrentShaderProgram->alpha_threshold_location, mCurrentAlphaThreshold);
 
     if (mCurrentShaderProgram->usedTextures[0] || mCurrentShaderProgram->usedTextures[1]) {
         GLint filtering[2] = { textures[mCurrentTextureIds[0]].filtering, textures[mCurrentTextureIds[1]].filtering };
@@ -520,6 +521,7 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
     prg->frameCountLocation = glGetUniformLocation(shader_program, "frame_count");
     prg->noiseScaleLocation = glGetUniformLocation(shader_program, "noise_scale");
     prg->prim_depth_location = glGetUniformLocation(shader_program, "prim_depth");
+    prg->alpha_threshold_location = glGetUniformLocation(shader_program, "alpha_threshold");
     prg->texture_width_location = glGetUniformLocation(shader_program, "texture_width");
     prg->texture_height_location = glGetUniformLocation(shader_program, "texture_height");
     prg->texture_filtering_location = glGetUniformLocation(shader_program, "texture_filtering");
@@ -644,6 +646,10 @@ void GfxRenderingAPIOGL::SetCurrentPrimDepth(float depth) {
         mCurrentPrimDepth = depth;
         mPrimDepthDirty = true;
     }
+}
+
+void GfxRenderingAPIOGL::SetAlphaThreshold(float threshold) {
+    mCurrentAlphaThreshold = threshold;
 }
 
 void GfxRenderingAPIOGL::SetZmodeDecal(bool zmode_decal) {

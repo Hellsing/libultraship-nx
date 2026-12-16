@@ -79,6 +79,7 @@ class GfxRenderingAPI {
     virtual void SetSrgbMode() = 0;
     virtual ImTextureID GetTextureById(int id) = 0;
     virtual void SetCurrentPrimDepth(float depth) = 0;
+    virtual void SetAlphaThreshold(float threshold) = 0;
 
   protected:
     int8_t mCurrentDepthTest = 0;
@@ -90,5 +91,7 @@ class GfxRenderingAPI {
     bool mSrgbMode = false;
     float mCurrentPrimDepth = 0.0f;
     bool mPrimDepthDirty = true;
+    float mCurrentAlphaThreshold = 0.0f;
+    bool mAlphaThresholdDirty = true;
 };
 } // namespace Fast

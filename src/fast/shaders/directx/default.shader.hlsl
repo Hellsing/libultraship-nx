@@ -98,12 +98,11 @@ float4 tex2D3PointFilter(in Texture2D tex, in SamplerState tSampler, in float2 t
 }
 @end
 
-@if(o_prim_depth)
 cbuffer PerPrimDepthCB : register(b2) {
     float prim_depth;
-    float3 _pad; // pad to 16-byte cbuffer alignment
+    float alpha_threshold;
+    float2 _pad; // pad to 16-byte cbuffer alignment
 }
-@end
 
 PSInput VSMain(
     float4 position : POSITION
@@ -298,6 +297,10 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         @end
     @end
 
+    @if(o_alpha && o_alpha_threshold)
+        if (texel.a < alpha_threshold) discard;
+    @end
+
     @if(o_texture_edge && o_alpha)
         if (texel.a > 0.19) texel.a = 1.0; else discard;
     @end
@@ -325,9 +328,6 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
     @end
 
     @if(o_alpha)
-        @if(o_alpha_threshold)
-            if (texel.a < 8.0 / 256.0) discard;
-        @end
         @if(o_invisible)
             texel.a = 0.0;
         @end

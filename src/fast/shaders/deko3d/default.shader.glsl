@@ -124,7 +124,7 @@
         int frame_count;
         float noise_scale;
         float prim_depth;
-        float fs_pad0;
+        float alpha_threshold;
         ivec4 tex_size;      // w0, h0, w1, h1
         ivec4 tex_filtering; // filtering mode of tile 0, tile 1
     };
@@ -261,6 +261,10 @@
             @end
         @end
 
+        @if(o_alpha && o_alpha_threshold)
+            if (texel.a < alpha_threshold) discard;
+        @end
+
         @if(o_texture_edge && o_alpha)
             if (texel.a > 0.19) texel.a = 1.0; else discard;
         @end
@@ -276,9 +280,6 @@
         @end
 
         @if(o_alpha)
-            @if(o_alpha_threshold)
-                if (texel.a < 8.0 / 256.0) discard;
-            @end
             @if(o_invisible)
                 texel.a = 0.0;
             @end

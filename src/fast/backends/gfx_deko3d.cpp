@@ -76,7 +76,7 @@ constexpr uint32_t kNumSamplers = 33; // 2 filters x 4 wrap S x 4 wrap T, + the 
 constexpr uint32_t kImGuiSampler = 32;
 constexpr uint32_t kSwapchainImages = 3;
 // DKSH cache key: bump when the template conventions, uam or its patches change
-constexpr const char* kShaderCacheTag = "soh-dk1/uam1.1.0-p7";
+constexpr const char* kShaderCacheTag = "soh-dk1/uam1.1.0-p8";
 // Temporary: shader debug visualisation for the texture investigation
 constexpr int kDkDebugMode = 0;
 
@@ -424,7 +424,7 @@ struct FsParams {
     int32_t frameCount;
     float noiseScale;
     float primDepth;
-    float pad0;
+    float alphaThreshold;
     int32_t texSize[4];
     int32_t texFiltering[4];
 };
@@ -557,6 +557,7 @@ struct GfxRenderingAPIDeko3d::Impl {
     bool depthTest = false, depthMask = false, decal = false, useAlpha = false;
     int8_t boundDepthState = -1, boundDecal = -1, boundBlend = -1;
     float primDepth = 0.0f;
+    float alphaThreshold = 0.0f;
     int vpX = 0, vpY = 0, vpW = 0, vpH = 0;
     int scX = 0, scY = 0, scW = 0, scH = 0;
     bool viewportDirty = true, scissorDirty = true;
@@ -1720,6 +1721,7 @@ struct GfxRenderingAPIDeko3d::Impl {
         // Textures and their per-draw uniforms
         FsParams p = fsParams;
         p.primDepth = primDepth;
+        p.alphaThreshold = alphaThreshold;
         DkResHandle handles[SHADER_MAX_TEXTURES];
         for (int i = 0; i < SHADER_MAX_TEXTURES; i++) {
             uint32_t id = curTexIds[i];
@@ -2257,6 +2259,10 @@ ImTextureID GfxRenderingAPIDeko3d::GetTextureById(int id) {
 
 void GfxRenderingAPIDeko3d::SetCurrentPrimDepth(float depth) {
     mImpl->primDepth = depth;
+}
+
+void GfxRenderingAPIDeko3d::SetAlphaThreshold(float threshold) {
+    mImpl->alphaThreshold = threshold;
 }
 
 void GfxRenderingAPIDeko3d::ImGuiInit() {

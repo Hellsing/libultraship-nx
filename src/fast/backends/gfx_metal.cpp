@@ -244,7 +244,7 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
     pipeline_descriptor->colorAttachments()->object(0)->setPixelFormat(mSrgbMode ? MTL::PixelFormatBGRA8Unorm_sRGB
                                                                                  : MTL::PixelFormatBGRA8Unorm);
     pipeline_descriptor->setDepthAttachmentPixelFormat(MTL::PixelFormatDepth32Float);
-    if (cc_features.opt_alpha) {
+    if (cc_features.opt_blend) {
         pipeline_descriptor->colorAttachments()->object(0)->setBlendingEnabled(true);
         pipeline_descriptor->colorAttachments()->object(0)->setSourceRGBBlendFactor(MTL::BlendFactorSourceAlpha);
         pipeline_descriptor->colorAttachments()->object(0)->setDestinationRGBBlendFactor(
@@ -413,6 +413,13 @@ void GfxRenderingAPIMetal::SetCurrentPrimDepth(float depth) {
     }
 }
 
+void GfxRenderingAPIMetal::SetAlphaThreshold(float threshold) {
+    if (threshold != mCurrentAlphaThreshold) {
+        mCurrentAlphaThreshold = threshold;
+        mAlphaThresholdDirty = true;
+    }
+}
+
 void GfxRenderingAPIMetal::SetZmodeDecal(bool zmode_decal) {
     mCurrentZmodeDecal = zmode_decal;
 }
@@ -532,10 +539,12 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
         }
     }
 
-    if (textures_changed || mPrimDepthDirty) {
+    if (textures_changed || mPrimDepthDirty || mAlphaThresholdDirty) {
         mDrawUniforms.prim_depth = mCurrentPrimDepth;
+        mDrawUniforms.alpha_threshold = mCurrentAlphaThreshold;
         current_framebuffer.mCommandEncoder->setFragmentBytes(&mDrawUniforms, sizeof(DrawUniforms), 1);
         mPrimDepthDirty = false;
+        mAlphaThresholdDirty = false;
     }
 
     if (current_framebuffer.mLastShaderProgram != mShaderProgram) {

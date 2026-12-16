@@ -80,7 +80,7 @@ enum class ShaderOpts {
     TEXEL0_BLEND,
     TEXEL1_BLEND,
     PRIM_DEPTH,
-    PRISM_SHADER, // 16-bit width
+    BLEND_ENABLE, // GPU SrcAlpha/InvSrcAlpha blending, independent of alpha compute
     MAX
 };
 
@@ -105,6 +105,7 @@ struct ColorCombinerKey {
 struct CCFeatures {
     int c[2][2][4];
     bool opt_alpha;
+    bool opt_blend;
     bool opt_fog;
     bool opt_texture_edge;
     bool opt_noise;
@@ -135,9 +136,9 @@ class GfxRenderingAPI;
 class GfxWindowBackend;
 
 constexpr size_t MAX_SEGMENT_POINTERS = 16;
-constexpr size_t SHADER_ID_SHIFT = 17;
-constexpr int16_t ShaderIdUnmask(int id) {
-    return (id >> SHADER_ID_SHIFT) & 0xFFFF;
+constexpr size_t SHADER_ID_SHIFT = 18;
+constexpr int16_t ShaderIdUnmask(uint64_t id) {
+    return static_cast<int16_t>((id >> SHADER_ID_SHIFT) & 0xFFFFu);
 }
 
 struct GfxExecStack {

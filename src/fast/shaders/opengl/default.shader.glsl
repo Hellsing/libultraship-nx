@@ -125,6 +125,8 @@
     uniform float prim_depth;
     @end
 
+    uniform float alpha_threshold;
+
     uniform int texture_width[2];
     uniform int texture_height[2];
     uniform int texture_filtering[2];
@@ -260,6 +262,10 @@
             @end
         @end
 
+        @if(o_alpha && o_alpha_threshold)
+            if (texel.a < alpha_threshold) discard;
+        @end
+
         @if(o_texture_edge && o_alpha)
             if (texel.a > 0.19) texel.a = 1.0; else discard;
         @end
@@ -275,9 +281,6 @@
         @end
 
         @if(o_alpha)
-            @if(o_alpha_threshold)
-                if (texel.a < 8.0 / 256.0) discard;
-            @end
             @if(o_invisible)
                 texel.a = 0.0;
             @end

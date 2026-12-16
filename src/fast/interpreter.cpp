@@ -30,6 +30,7 @@
 #include <string>
 
 #include "fast/interpreter.h"
+#include "fast/n64_rdp.h"
 #include "fast/lus_gbi.h"
 #include "fast/backends/gfx_window_manager_api.h"
 #include "fast/backends/gfx_rendering_api.h"
@@ -133,12 +134,13 @@ void GfxSetInstance(std::shared_ptr<Interpreter> gfx) {
     mInstance = gfx;
 }
 
-// N64 prim_depth is 15-bit (0 near, 0x7FFF far).
-static constexpr float N64_PRIM_DEPTH_MAX = 32767.0f;
-
 void Interpreter::Flush() {
     if (mBufVboLen > 0) {
-        mRapi->SetCurrentPrimDepth((float)mRdp->prim_depth / N64_PRIM_DEPTH_MAX);
+        // N64 prim depth is 15-bit (0 near, 0x7FFF far); normalize by 32768 so
+        // the far value stays strictly below the 1.0 depth clear (see n64_rdp.h).
+        mRapi->SetCurrentPrimDepth(n64_prim_depth_to_clip(mRdp->prim_depth));
+        // G_AC_THRESHOLD compares against the 8-bit blend_color.a register.
+        mRapi->SetAlphaThreshold(n64_alpha_threshold_from_blend_color(mRdp->blend_color.a));
         mRapi->DrawTriangles(mBufVbo, mBufVboLen, mBufVboNumTris);
         mBufVboLen = 0;
         mBufVboNumTris = 0;
@@ -1866,62 +1868,44 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     uint64_t cc_id = mRdp->combine_mode;
     uint64_t cc_options = 0;
-    bool use_alpha = ((mRdp->other_mode_l & (3 << 20)) == (G_BL_CLR_MEM << 20) &&
-                      (mRdp->other_mode_l & (3 << 16)) == (G_BL_1MA << 16)) ||
-                     ((mRdp->other_mode_l & (3 << 22)) == (G_BL_CLR_MEM << 22) &&
-                      (mRdp->other_mode_l & (3 << 18)) == (G_BL_1MA << 18));
-    uint8_t blend_src = mRdp->other_mode_l >> 30;
-    bool use_blend_color = blend_src == G_BL_CLR_BL;
-    bool use_fog = blend_src == G_BL_CLR_FOG || use_blend_color;
-    bool texture_edge = (mRdp->other_mode_l & CVG_X_ALPHA) == CVG_X_ALPHA;
-    bool use_noise = (mRdp->other_mode_l & (3U << G_MDSFT_ALPHACOMPARE)) == G_AC_DITHER;
-    bool use_2cyc = (mRdp->other_mode_h & (3U << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
-    bool alpha_threshold = (mRdp->other_mode_l & (3U << G_MDSFT_ALPHACOMPARE)) == G_AC_THRESHOLD;
-    bool invisible =
-        (mRdp->other_mode_l & (3 << 24)) == (G_BL_0 << 24) && (mRdp->other_mode_l & (3 << 20)) == (G_BL_CLR_MEM << 20);
-    bool use_grayscale = mRdp->grayscale;
-    bool use_prim_depth = (mRdp->other_mode_l & G_ZS_PRIM) != 0;
+    const N64RdpRenderState flags =
+        n64_derive_rdp_state(mRdp->other_mode_l, mRdp->other_mode_h, mRdp->grayscale);
 
-    if (texture_edge) {
-        if (use_alpha) {
-            alpha_threshold = true;
-            texture_edge = false;
-        }
-        use_alpha = true;
-    }
-
-    if (use_alpha) {
+    if (flags.alpha_compute) {
         cc_options |= SHADER_OPT(ALPHA);
     }
-    if (use_fog) {
+    if (flags.fog) {
         cc_options |= SHADER_OPT(FOG);
     }
-    if (texture_edge) {
+    if (flags.texture_edge) {
         cc_options |= SHADER_OPT(TEXTURE_EDGE);
     }
-    if (use_noise) {
+    if (flags.noise) {
         cc_options |= SHADER_OPT(NOISE);
     }
-    if (use_2cyc) {
+    if (flags.two_cycle) {
         cc_options |= SHADER_OPT(_2CYC);
     }
-    if (alpha_threshold) {
+    if (flags.alpha_threshold) {
         cc_options |= SHADER_OPT(ALPHA_THRESHOLD);
     }
-    if (invisible) {
+    if (flags.invisible) {
         cc_options |= SHADER_OPT(INVISIBLE);
     }
-    if (use_grayscale) {
+    if (flags.grayscale) {
         cc_options |= SHADER_OPT(GRAYSCALE);
     }
-    if (use_prim_depth) {
+    if (flags.prim_depth) {
         cc_options |= SHADER_OPT(PRIM_DEPTH);
+    }
+    if (flags.blend_enable) {
+        cc_options |= SHADER_OPT(BLEND_ENABLE);
     }
 
     if (!mShaderStack.empty()) {
-        cc_options |= (mShaderStack.top() << SHADER_ID_SHIFT);
+        cc_options |= (static_cast<uint64_t>(mShaderStack.top()) & 0xFFFFu) << SHADER_ID_SHIFT;
     } else {
-        cc_options |= -1 << SHADER_ID_SHIFT;
+        cc_options |= static_cast<uint64_t>(0xFFFFu) << SHADER_ID_SHIFT;
     }
 
     if (mRdp->loaded_texture[0].masked) {
@@ -1940,6 +1924,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     ColorCombinerKey key;
     key.combine_mode = mRdp->combine_mode;
     key.options = cc_options;
+    key.shader_id = 0;
 
     ColorCombiner* comb = LookupOrCreateColorCombiner(key);
 
@@ -2088,10 +2073,10 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         mRapi->LoadShader(prg);
         mRenderingState.mShaderProgram = prg;
     }
-    if (use_alpha != mRenderingState.alpha_blend) {
+    if (flags.blend_enable != mRenderingState.alpha_blend) {
         Flush();
-        mRapi->SetUseAlpha(use_alpha);
-        mRenderingState.alpha_blend = use_alpha;
+        mRapi->SetUseAlpha(flags.blend_enable);
+        mRenderingState.alpha_blend = flags.blend_enable;
     }
     uint8_t numInputs;
     bool usedTextures[2];
@@ -2162,8 +2147,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             }
         }
 
-        if (use_fog) {
-            if (use_blend_color) {
+        if (flags.fog) {
+            if (flags.blend_color_fog) {
                 // Shroud/blend mode: blend toward blend_color using fog alpha as factor
                 mBufVbo[mBufVboLen++] = mRdp->blend_color.r / 255.0f;
                 mBufVbo[mBufVboLen++] = mRdp->blend_color.g / 255.0f;
@@ -2177,7 +2162,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             }
         }
 
-        if (use_grayscale) {
+        if (flags.grayscale) {
             mBufVbo[mBufVboLen++] = mRdp->grayscale_color.r / 255.0f;
             mBufVbo[mBufVboLen++] = mRdp->grayscale_color.g / 255.0f;
             mBufVbo[mBufVboLen++] = mRdp->grayscale_color.b / 255.0f;
@@ -2187,7 +2172,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         for (int j = 0; j < numInputs; j++) {
             RGBA* color;
             RGBA tmp;
-            for (int k = 0; k < 1 + (use_alpha ? 1 : 0); k++) {
+            for (int k = 0; k < 1 + (flags.alpha_compute ? 1 : 0); k++) {
                 switch (comb->shader_input_mapping[k][j]) {
                         // Note: CCMUX constants and ACMUX constants used here have same value, which is why this works
                         // (except LOD fraction).
@@ -2262,7 +2247,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                     mBufVbo[mBufVboLen++] = color->g / 255.0f;
                     mBufVbo[mBufVboLen++] = color->b / 255.0f;
                 } else {
-                    if (use_fog && !use_blend_color && color == &v_arr[i]->color) {
+                    if (flags.fog && !flags.blend_color_fog && color == &v_arr[i]->color) {
                         // Shade alpha is 100% for standard fog, blend color mode preserves
                         // it since fog alpha is the blend factor
                         mBufVbo[mBufVboLen++] = 1.0f;
@@ -2804,6 +2789,11 @@ void Interpreter::GfxDpSetFogColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
 }
 
 void Interpreter::GfxDpSetBlendColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (a != mRdp->blend_color.a) {
+        // G_AC_THRESHOLD reads blend_color.a at flush; keep pending triangles on
+        // the old threshold before installing the new register value.
+        Flush();
+    }
     mRdp->blend_color.r = r;
     mRdp->blend_color.g = g;
     mRdp->blend_color.b = b;
@@ -3823,7 +3813,13 @@ bool gfx_end_dl_handler_common(F3DGfx** cmd0) {
 bool gfx_set_prim_depth_handler_rdp(F3DGfx** cmd) {
     Interpreter* gfx = mInstance.lock().get();
     uint32_t w1 = (*cmd)->words.w1;
-    gfx->mRdp->prim_depth = (uint16_t)((w1 >> 16) & 0x7FFF); // Mask to 15 bits
+    const uint16_t depth = (uint16_t)((w1 >> 16) & 0x7FFF); // Mask to 15 bits
+    if (depth != gfx->mRdp->prim_depth) {
+        // Flush queued triangles before changing the prim-depth register so the
+        // previous batch keeps the depth that was current when it was issued.
+        gfx->Flush();
+        gfx->mRdp->prim_depth = depth;
+    }
     return false;
 }
 
@@ -5423,6 +5419,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
     }
 
     cc_features->opt_alpha = (shader_id1 & SHADER_OPT(ALPHA)) != 0;
+    cc_features->opt_blend = (shader_id1 & SHADER_OPT(BLEND_ENABLE)) != 0;
     cc_features->opt_fog = (shader_id1 & SHADER_OPT(FOG)) != 0;
     cc_features->opt_texture_edge = (shader_id1 & SHADER_OPT(TEXTURE_EDGE)) != 0;
     cc_features->opt_noise = (shader_id1 & SHADER_OPT(NOISE)) != 0;

@@ -29,8 +29,10 @@ struct PerDrawCB {
 
 struct PerPrimDepthCB {
     float prim_depth;
-    float _pad[3]; // 16-byte CB alignment
+    float alpha_threshold;
+    float _pad[2]; // 16-byte CB alignment
 };
+static_assert(sizeof(PerPrimDepthCB) == 16, "PerPrimDepthCB must stay 16 bytes");
 
 struct Coord {
     int x, y;
@@ -89,6 +91,7 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     void SetSamplerParameters(int sampler, bool linear_filter, uint32_t cms, uint32_t cmt) override;
     void SetDepthTestAndMask(bool depth_test, bool z_upd) override;
     void SetCurrentPrimDepth(float depth) override;
+    void SetAlphaThreshold(float threshold) override;
     void SetZmodeDecal(bool decal) override;
     void SetViewport(int x, int y, int width, int height) override;
     void SetScissor(int x, int y, int width, int height) override;
@@ -158,7 +161,7 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
 
     PerFrameCB mPerFrameCbData;
     PerDrawCB mPerDrawCbData;
-    PerPrimDepthCB mPerPrimDepthCbData;
+    PerPrimDepthCB mPerPrimDepthCbData{};
 
     std::map<std::pair<uint64_t, uint32_t>, struct ShaderProgramD3D11> mShaderProgramPool;
 

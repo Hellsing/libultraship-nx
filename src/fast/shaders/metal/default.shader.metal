@@ -11,9 +11,8 @@ struct FrameUniforms {
 
 struct DrawUniforms {
     int textureFiltering[6];
-    @if(o_prim_depth)
     float prim_depth;
-    @end
+    float alpha_threshold;
 };
 
 struct FragOut {
@@ -259,6 +258,10 @@ fragment FragOut fragmentShader(
         @end
     @end
 
+    @if(o_alpha && o_alpha_threshold)
+        if (texel.w < drawUniforms.alpha_threshold) discard_fragment();
+    @end
+
     @if(o_texture_edge && o_alpha)
         if (texel.w > 0.19) texel.w = 1.0; else discard_fragment();
     @end
@@ -288,9 +291,6 @@ fragment FragOut fragmentShader(
 
     FragOut out;
     @if(o_alpha)
-        @if(o_alpha_threshold)
-            if (texel.w < 8.0 / 256.0) discard_fragment();
-        @end
         @if(o_invisible)
             texel.w = 0.0;
         @end

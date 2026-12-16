@@ -77,6 +77,7 @@ class GfxRenderingAPIDeko3d final : public GfxRenderingAPI {
     void SetSrgbMode() override;
     ImTextureID GetTextureById(int id) override;
     void SetCurrentPrimDepth(float depth) override;
+    void SetAlphaThreshold(float threshold) override;
 
     // ImGui renderer (called by Fast3dGui for FAST3D_SDL_DEKO3D)
     void ImGuiInit();
