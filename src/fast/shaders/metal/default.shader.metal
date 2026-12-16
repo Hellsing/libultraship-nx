@@ -217,6 +217,9 @@ fragment FragOut fragmentShader(
     
     @if(o_alpha)
         float4 texel;
+        @if(o_alpha_threshold || o_noise)
+            float alpha_compare = 0.0;
+        @end
     @else
         float3 texel;
     @end
@@ -256,10 +259,18 @@ fragment FragOut fragmentShader(
                            o_do_multiply[c][0], o_do_mix[c][0], o_alpha, false,
                            o_alpha, c == 0)};
         @end
+        @if(c == 0 && o_alpha && (o_alpha_threshold || o_noise))
+            alpha_compare = texel.w;
+        @end
+    @end
+
+    @if(o_alpha && (o_alpha_threshold || o_noise))
+        alpha_compare = WRAP(alpha_compare, -0.51, 1.51);
+        alpha_compare = clamp(alpha_compare, 0.0, 1.0);
     @end
 
     @if(o_alpha && o_alpha_threshold)
-        if (texel.w < drawUniforms.alpha_threshold) discard_fragment();
+        if (alpha_compare < drawUniforms.alpha_threshold) discard_fragment();
     @end
 
     @if(o_texture_edge && o_alpha)

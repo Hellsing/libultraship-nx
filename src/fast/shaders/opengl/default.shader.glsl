@@ -210,6 +210,9 @@
 
         @if(o_alpha) 
             vec4 texel;
+            @if(o_alpha_threshold || o_noise)
+                float alpha_compare = 0.0;
+            @end
         @else 
             vec3 texel;
         @end
@@ -249,8 +252,15 @@
                             o_do_multiply[c][0], o_do_mix[c][0], o_alpha, false,
                             o_alpha, c == 0)};
             @end
+            @if(c == 0 && o_alpha && (o_alpha_threshold || o_noise))
+                alpha_compare = texel.a;
+            @end
         @end
 
+        @if(o_alpha && (o_alpha_threshold || o_noise))
+            alpha_compare = WRAP(alpha_compare, -0.51, 1.51);
+            alpha_compare = clamp(alpha_compare, 0.0, 1.0);
+        @end
         texel = WRAP(texel, -0.51, 1.51);
         texel = clamp(texel, 0.0, 1.0);
         // TODO discard if alpha is 0?
@@ -263,7 +273,7 @@
         @end
 
         @if(o_alpha && o_alpha_threshold)
-            if (texel.a < alpha_threshold) discard;
+            if (alpha_compare < alpha_threshold) discard;
         @end
 
         @if(o_texture_edge && o_alpha)
