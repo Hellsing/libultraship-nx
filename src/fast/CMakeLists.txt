@@ -1,5 +1,10 @@
 #=================== Top-Level ===================
 file(GLOB Source_Files__TopLevel RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} "*.cpp")
+list(FILTER Source_Files__TopLevel EXCLUDE REGEX "^render_diagnostics\\.cpp$")
+if(LUS_ENABLE_RENDER_DIAGNOSTICS)
+    list(APPEND Source_Files__TopLevel "render_diagnostics.cpp")
+    target_compile_definitions(libultraship PRIVATE LUS_ENABLE_RENDER_DIAGNOSTICS=1)
+endif()
 
 source_group("" FILES ${Source_Files__TopLevel})
 target_sources(libultraship PRIVATE ${Source_Files__TopLevel})

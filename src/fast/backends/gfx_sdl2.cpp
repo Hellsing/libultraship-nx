@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "fast/Fast3dWindow.h"
+#include "fast/render_diagnostics.h"
 
 #ifdef __MINGW32__
 #define FOR_WINDOWS 1
@@ -726,6 +727,7 @@ void GfxWindowBackendSDL2::HandleSingleEvent(SDL_Event& event) {
 }
 
 void GfxWindowBackendSDL2::HandleEvents() {
+    LUS_RENDER_DIAG_STAGE(RenderDiagStage::SdlHandleEvents, RenderDiagPhase::Enter, 0, 0);
     SDL_Event event;
     SDL_PumpEvents();
     while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_CONTROLLERDEVICEADDED - 1) > 0) {
@@ -745,6 +747,7 @@ void GfxWindowBackendSDL2::HandleEvents() {
         }
     }
 #endif
+    LUS_RENDER_DIAG_STAGE(RenderDiagStage::SdlHandleEvents, RenderDiagPhase::Return, 0, 0);
 }
 
 bool GfxWindowBackendSDL2::IsFrameReady() {
@@ -757,6 +760,7 @@ static uint64_t qpc_to_100ns(uint64_t qpc) {
 }
 
 void GfxWindowBackendSDL2::SyncFramerateWithTime() const {
+    LUS_RENDER_DIAG_STAGE(RenderDiagStage::SdlPacing, RenderDiagPhase::Enter, 0, 0);
     uint64_t t = qpc_to_100ns(SDL_GetPerformanceCounter());
 
     const int64_t next = previous_time + 10 * FRAME_INTERVAL_US_NUMERATOR / FRAME_INTERVAL_US_DENOMINATOR;
@@ -773,7 +777,9 @@ void GfxWindowBackendSDL2::SyncFramerateWithTime() const {
     if (left > 0) {
 #ifndef _WIN32
         const timespec spec = { 0, left * 100 };
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::SdlPacingSleep, RenderDiagPhase::Enter, left, 0);
         nanosleep(&spec, nullptr);
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::SdlPacingSleep, RenderDiagPhase::Return, left, 0);
 #else
         // The accuracy of this mTimer seems to usually be within +- 1.0 ms
         LARGE_INTEGER li;
@@ -797,9 +803,11 @@ void GfxWindowBackendSDL2::SyncFramerateWithTime() const {
         t = next;
     }
     previous_time = t;
+    LUS_RENDER_DIAG_STAGE(RenderDiagStage::SdlPacing, RenderDiagPhase::Return, left, 0);
 }
 
 void GfxWindowBackendSDL2::SwapBuffersBegin() {
+    LUS_RENDER_DIAG_STAGE(RenderDiagStage::SdlSwapBegin, RenderDiagPhase::Enter, 0, 0);
     bool nextVsyncEnabled = Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_VSYNC_ENABLED, 1);
 
     if (mVsyncEnabled != nextVsyncEnabled) {
@@ -826,6 +834,7 @@ void GfxWindowBackendSDL2::SwapBuffersBegin() {
     SyncFramerateWithTime();
     SDL_GL_SwapWindow(mWnd);
 #endif
+    LUS_RENDER_DIAG_STAGE(RenderDiagStage::SdlSwapBegin, RenderDiagPhase::Return, 0, 0);
 }
 
 void GfxWindowBackendSDL2::SwapBuffersEnd() {
