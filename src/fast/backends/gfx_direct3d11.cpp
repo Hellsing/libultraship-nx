@@ -293,7 +293,7 @@ void GfxRenderingAPIDX11::Init() {
     ThrowIfFailed(mDevice->CreateBuffer(&constant_buffer_desc, nullptr, mPerDrawCb.GetAddressOf()),
                   mWindowBackend->GetWindowHandle(), "Failed to create per-draw constant buffer.");
 
-    // Create per-prim-depth constant buffer (G_ZS_PRIM), uploaded only when mPrimDepthDirty
+    // Create per-prim-depth constant buffer (G_ZS_PRIM), uploaded when mPrimDepthDirty or mAlphaThresholdDirty
 
     constant_buffer_desc.ByteWidth = sizeof(PerPrimDepthCB);
     ThrowIfFailed(mDevice->CreateBuffer(&constant_buffer_desc, nullptr, mPerPrimDepthCb.GetAddressOf()),

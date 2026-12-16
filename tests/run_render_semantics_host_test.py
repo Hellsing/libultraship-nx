@@ -27,17 +27,19 @@ PRISM_COMMIT = "1de054450e7b3c5f777d2e3dfcb228ad120c329d"
 DEFAULT_ROOT = REPO / "build" / "tests" / "render_semantics"
 
 
-def wsl_path(path: Path) -> str:
+def shell_path(path: Path) -> str:
     resolved = path.resolve()
     text = str(resolved)
+    if os.name != "nt":
+        return text
     if len(text) < 3 or text[1] != ":":
         return text.replace("\\", "/")
     return "/mnt/" + text[0].lower() + text[2:].replace("\\", "/")
 
 
-def run_wsl(cmd: str) -> int:
-    proc = subprocess.run(["wsl", "bash", "-lc", cmd],
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+def run_shell(cmd: str) -> int:
+    argv = ["wsl", "bash", "-lc", cmd] if os.name == "nt" else ["bash", "-lc", cmd]
+    proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, errors="replace")
     if proc.stdout:
         print(proc.stdout, end="")
@@ -121,14 +123,14 @@ def compile_and_run(root: Path, prism: Path, shader_root: Path, legacy: bool) ->
     obj_dir.mkdir(exist_ok=True)
     invoke_o = obj_dir / "invoke.o"
     flags = "-DLUS_RENDER_SEMANTICS_LEGACY_CONTROL" if legacy else ""
-    prism_q = shlex.quote(wsl_path(prism))
-    sdk_q = shlex.quote(wsl_path(REPO))
-    test_q = shlex.quote(wsl_path(TEST_SRC))
-    combiner_q = shlex.quote(wsl_path(COMBINER_SRC))
-    include_q = shlex.quote(wsl_path(include))
-    invoke_q = shlex.quote(wsl_path(invoke_o))
-    exe_q = shlex.quote(wsl_path(exe))
-    shader_q = shlex.quote(wsl_path(shader_root))
+    prism_q = shlex.quote(shell_path(prism))
+    sdk_q = shlex.quote(shell_path(REPO))
+    test_q = shlex.quote(shell_path(TEST_SRC))
+    combiner_q = shlex.quote(shell_path(COMBINER_SRC))
+    include_q = shlex.quote(shell_path(include))
+    invoke_q = shlex.quote(shell_path(invoke_o))
+    exe_q = shlex.quote(shell_path(exe))
+    shader_q = shlex.quote(shell_path(shader_root))
     common = (
         f"-std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "
         f"-I{sdk_q}/include -I{prism_q} -I{prism_q}/src -I{prism_q}/lib "
@@ -143,7 +145,7 @@ def compile_and_run(root: Path, prism: Path, shader_root: Path, legacy: bool) ->
         f"{test_q} {combiner_q} {invoke_q} -o {exe_q}; "
         f"{exe_q} {shader_q}"
     )
-    return run_wsl(cmd)
+    return run_shell(cmd)
 
 
 def main(argv=None) -> int:

@@ -22,26 +22,40 @@ python tests/run_render_semantics_host_test.py
   (`UAM_AUDIT_BUILD_DIR`).
 * `tests/tools/test_git_patch.py` — canonical patch application is idempotent,
   CRLF-normalized to LF additions, and never resets a dirty checkout.
-* `tests/tools/test_sdk_contracts.py` — source contracts for Fast3D RDP state
-  semantics, shader templates, diagnostics default-off, and no game-specific
+* `tests/tools/test_sdk_contracts.py` - source contracts for Fast3D RDP state
+  semantics (alpha compare enum, coverage flags, legacy texture-edge
+  approximation), all four shader templates (captured cycle-0 alpha compare,
+  random-threshold dither, OpenGL per-draw uniforms), diagnostics default-off
+  and inert OFF API, PUBLIC option propagation, and no game-specific
   identifiers in the SDK.
-* `tests/run_render_diagnostics_test.py` — builds the diagnostics unit test
+* `tests/run_render_diagnostics_test.py` - builds the diagnostics unit test
   twice under ASan+UBSan: with `LUS_ENABLE_RENDER_DIAGNOSTICS=1` (stage/trace
   delivery, channel toggles, 4096-event bounds, thread safety, no-callback
-  consumer) and with the option disabled (all hooks compile out and no
-  diagnostic strings are emitted).
-* `tests/run_render_semantics_host_test.py` — processes the real SDK shader
-  templates with the real Prism processor and checks prim-depth normalization,
-  alpha-threshold derivation and template structure. It also runs the
-  `--legacy-pinned`-equivalent negative control against the checked-in pre-fix
-  deko3d template fixture (`tests/fixtures/legacy_fast3d_shaders/`, copied from
-  upstream commit `90af8e5d52e0999048d5a24256c2d242e5a3a4bc`).
+  consumer) and with the option disabled (all hooks compile out, the
+  registration API links as inert no-ops, and no diagnostic strings are
+  emitted).
+* `tests/run_render_semantics_host_test.py` - processes the real SDK shader
+  templates with the real Prism processor and the real
+  `GenerateColorCombiner`/`gfx_cc_get_features` implementation. It checks
+  prim-depth normalization, alpha compare/dither/coverage state derivation,
+  first-cycle alpha preservation for two-cycle alpha compare, captured
+  wrapped/clamped cycle-0 alpha and final-cycle output preservation in all four
+  templates, random-threshold dither rejection, OpenGL frame/noise uniform
+  refresh contract, and template feature selection. It also runs the legacy
+  negative control against the checked-in pre-fix deko3d template fixture
+  (`tests/fixtures/legacy_fast3d_shaders/`, copied from upstream commit
+  `90af8e5d52e0999048d5a24256c2d242e5a3a4bc`).
 
-Scope limitation: `render_semantics_host_test.cpp` uses a constant
-`HostAppendFormula()` returning `vec4(0.0)`. It validates state derivation and
-template feature selection, not real combiner arithmetic or first-cycle alpha
-preservation. Combiner-generation tests exercise the real generation path
-separately.
+Scope limitation: template processing in `render_semantics_host_test.cpp` uses
+a constant `HostAppendFormula()` returning `vec4(0.0)`, so template checks
+validate state derivation, feature selection, captured alpha logic, and
+generated code structure rather than executing GLSL/HLSL/Metal math on a GPU or
+compiling the generated shaders. Combiner matrix generation is tested through
+the real `GenerateColorCombiner` path independently of the template formula.
+Fast3D has no per-pixel coverage buffer; non-blended `CVG_X_ALPHA` keeps the
+legacy 0.19 cutout approximation and coverage flags are recorded only.
+Two-cycle compare clamps alpha to `[-0.51, 1.51]` while cycle-1 `SHADER_COMBINED`
+inputs keep the existing `[-1.01, 1.01]` wrap range.
 
 ## Nintendo Switch standalone build and minimal consumer
 
