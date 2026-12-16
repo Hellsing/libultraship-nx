@@ -99,6 +99,16 @@ if (CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
     # GL backend object; ImGui's OpenGL3 backend also references the loader).
     # switch-glad supplies those symbols, and libnx is the platform runtime.
     target_link_libraries(libultraship PUBLIC glad nx)
+    # Public headers (e.g. SDLAudioPlayer.h) include <SDL2/SDL.h>; switch-sdl2's
+    # imported target only contributes <prefix>/include/SDL2. Expose the parent
+    # include directory on the SDK target so consumers compile unchanged.
+    target_include_directories(libultraship PUBLIC "${DEVKITPRO}/portlibs/switch/include")
+    # PUBLIC bare-name link dependencies (deko3d, nx) must resolve in consumers
+    # too; propagate the devkitPro/NX library roots instead of requiring every
+    # consumer directory to call link_directories().
+    target_link_directories(libultraship PUBLIC
+        "${DEVKITPRO}/libnx/lib"
+        "${DEVKITPRO}/portlibs/switch/lib")
 
     # Built-in copy of the deko3d shader template, used when the archive (soh.o2r) predates it
     set(DK_TEMPLATE ${CMAKE_CURRENT_SOURCE_DIR}/fast/shaders/deko3d/default.shader.glsl)

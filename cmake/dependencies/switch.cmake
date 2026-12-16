@@ -2,7 +2,11 @@ include(FetchContent)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
 #=================== SDL2 ===================
-# switch-sdl2 from devkitPro portlibs
+# switch-sdl2 from devkitPro portlibs. Its imported target contributes
+# <prefix>/include/SDL2, while libultraship's public headers include
+# <SDL2/SDL.h>; src/CMakeLists.txt exposes the parent <prefix>/include on the
+# libultraship target as well so SDK consumers compile without out-of-tree
+# include-path workarounds.
 find_package(SDL2 REQUIRED)
 target_link_libraries(ImGui PUBLIC SDL2::SDL2)
 # imgui_impl_opengl3's bundled loader uses dlopen, which the Switch lacks; use switch-glad instead
