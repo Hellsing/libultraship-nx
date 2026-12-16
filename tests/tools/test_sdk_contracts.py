@@ -45,9 +45,11 @@ class SdkContractTests(unittest.TestCase):
 
     def test_shader_key_layout_contract(self):
         header = read("include/fast/interpreter.h")
+        generation = read("include/fast/combiner_generation.h")
         for needle in ("BLEND_ENABLE", "SHADER_ID_SHIFT = 18", "opt_blend",
                        "ShaderIdUnmask(uint64_t id)"):
-            self.assertIn(needle, header)
+            self.assertIn(needle, generation)
+        self.assertIn("GenerateColorCombiner", generation)
         self.assertNotIn("PRISM_SHADER", header)
         api = read("include/fast/backends/gfx_rendering_api.h")
         for needle in ("SetAlphaThreshold", "mCurrentAlphaThreshold", "mAlphaThresholdDirty"):

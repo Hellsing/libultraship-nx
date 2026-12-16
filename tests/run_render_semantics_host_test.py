@@ -19,6 +19,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 TEST_SRC = REPO / "tests" / "fast" / "render_semantics_host_test.cpp"
+COMBINER_SRC = REPO / "src" / "fast" / "combiner_generation.cpp"
 SDK_SHADERS = REPO / "src" / "fast" / "shaders"
 LEGACY_SHADERS = REPO / "tests" / "fixtures" / "legacy_fast3d_shaders"
 PRISM_URL = "https://github.com/KiritoDv/prism-processor.git"
@@ -123,6 +124,7 @@ def compile_and_run(root: Path, prism: Path, shader_root: Path, legacy: bool) ->
     prism_q = shlex.quote(wsl_path(prism))
     sdk_q = shlex.quote(wsl_path(REPO))
     test_q = shlex.quote(wsl_path(TEST_SRC))
+    combiner_q = shlex.quote(wsl_path(COMBINER_SRC))
     include_q = shlex.quote(wsl_path(include))
     invoke_q = shlex.quote(wsl_path(invoke_o))
     exe_q = shlex.quote(wsl_path(exe))
@@ -138,7 +140,7 @@ def compile_and_run(root: Path, prism: Path, shader_root: Path, legacy: bool) ->
         f"g++ {common} "
         f"{prism_q}/src/prism/processor.cpp {prism_q}/src/prism/ast.cpp "
         f"{prism_q}/src/prism/lexer.cpp {prism_q}/src/prism/utils/gv.cpp "
-        f"{test_q} {invoke_q} -o {exe_q}; "
+        f"{test_q} {combiner_q} {invoke_q} -o {exe_q}; "
         f"{exe_q} {shader_q}"
     )
     return run_wsl(cmd)

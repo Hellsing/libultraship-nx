@@ -1,5 +1,5 @@
 #=================== Top-Level ===================
-file(GLOB Source_Files__TopLevel RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} "*.cpp")
+file(GLOB Source_Files__TopLevel CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} "*.cpp")
 list(FILTER Source_Files__TopLevel EXCLUDE REGEX "^render_diagnostics\\.cpp$")
 if(LUS_ENABLE_RENDER_DIAGNOSTICS)
     list(APPEND Source_Files__TopLevel "render_diagnostics.cpp")
