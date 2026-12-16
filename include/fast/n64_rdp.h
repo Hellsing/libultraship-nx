@@ -11,18 +11,32 @@ namespace Fast {
 // deliberately independent from GPU blending: G_AC_THRESHOLD needs the
 // combiner alpha even when the render mode has no alpha blend, while opaque
 // G_RM_*_TEX_EDGE modes must not enable SrcAlpha/InvSrcAlpha blending.
+//
+// Actual alpha comparison (G_AC_*) is separate from coverage modulation and
+// GPU blending. N64AlphaCompare numeric values intentionally match the GBI
+// alpha-compare encoding (G_AC_NONE=0, G_AC_THRESHOLD=1, G_AC_DITHER=3).
+enum class N64AlphaCompare : uint8_t {
+    None = 0,
+    Threshold = 1,
+    Dither = 3,
+};
+
 struct N64RdpRenderState {
     bool alpha_compute;
     bool blend_enable;
     bool fog;
     bool blend_color_fog;
-    bool texture_edge;
-    bool noise;
+    bool texture_edge; // legacy CVG_X_ALPHA cutout approximation (non-blended)
+    bool noise; // G_AC_DITHER actual alpha compare dither
     bool two_cycle;
-    bool alpha_threshold;
+    bool alpha_threshold; // G_AC_THRESHOLD actual alpha compare threshold
+    bool coverage_modulation; // CVG_X_ALPHA
+    bool alpha_coverage_select; // ALPHA_CVG_SEL
+    bool aa_coverage; // AA_EN coverage rejection mode
     bool invisible;
     bool grayscale;
     bool prim_depth;
+    N64AlphaCompare alpha_compare;
 };
 
 // N64 prim depth is 15-bit (0 near, 0x7FFF far). Normalizing by 32768 keeps
@@ -64,33 +78,37 @@ inline N64RdpRenderState n64_derive_rdp_state(uint32_t other_mode_l, uint32_t ot
          (other_mode_l & (3u << 18)) == (static_cast<uint32_t>(G_BL_1MA) << 18));
 
     const bool cvg_x_alpha = (other_mode_l & CVG_X_ALPHA) == CVG_X_ALPHA;
-    const uint32_t alpha_compare = other_mode_l & (3u << G_MDSFT_ALPHACOMPARE);
-    state.noise = alpha_compare == G_AC_DITHER;
+    const uint32_t alpha_compare_bits = other_mode_l & (3u << G_MDSFT_ALPHACOMPARE);
+    if (alpha_compare_bits == G_AC_THRESHOLD) {
+        state.alpha_compare = N64AlphaCompare::Threshold;
+    } else if (alpha_compare_bits == G_AC_DITHER) {
+        state.alpha_compare = N64AlphaCompare::Dither;
+    } else {
+        // G_AC_NONE (and the undefined encoding 2) have no alpha compare.
+        state.alpha_compare = N64AlphaCompare::None;
+    }
+    state.noise = state.alpha_compare == N64AlphaCompare::Dither;
     state.two_cycle = (other_mode_h & (3u << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
-    state.alpha_threshold = alpha_compare == G_AC_THRESHOLD;
+    state.alpha_threshold = state.alpha_compare == N64AlphaCompare::Threshold;
+    state.coverage_modulation = cvg_x_alpha;
+    state.alpha_coverage_select = (other_mode_l & ALPHA_CVG_SEL) != 0;
+    state.aa_coverage = (other_mode_l & AA_EN) != 0;
     state.invisible =
         (other_mode_l & (3u << 24)) == (static_cast<uint32_t>(G_BL_0) << 24) &&
         (other_mode_l & (3u << 20)) == (static_cast<uint32_t>(G_BL_CLR_MEM) << 20);
     state.grayscale = grayscale;
     state.prim_depth = (other_mode_l & G_ZS_PRIM) != 0;
 
-    if (cvg_x_alpha) {
-        if (state.blend_enable) {
-            // Keep the historical XLU + CVG_X_ALPHA edge cutout, now driven by
-            // the real blend_color.a threshold instead of a fake 8/256 value.
-            state.alpha_threshold = true;
-            state.texture_edge = false;
-        } else {
-            // TEX_EDGE coverage cutout is independent of G_AC_THRESHOLD (its
-            // threshold may be 0, where alpha >= 0 passes compare but the AA
-            // coverage gate still rejects zero/low alpha). The shader evaluates
-            // the dynamic threshold first, then this legacy 0.19 approximation.
-            state.texture_edge = true;
-        }
-    }
+    // Coverage modulation / alpha coverage selection are distinct from alpha
+    // comparison. Fast3D has no per-pixel coverage buffer: the legacy TEX_EDGE
+    // 0.19 cutout approximation remains for non-blended CVG_X_ALPHA modes, but
+    // CVG_X_ALPHA never forces G_AC_THRESHOLD/dither when the actual alpha
+    // comparison mode is G_AC_NONE. Blended CVG_X_ALPHA keeps alpha computation
+    // for GPU blending without an alpha-compare discard.
+    state.texture_edge = cvg_x_alpha && !state.blend_enable;
 
-    state.alpha_compute =
-        state.blend_enable || state.alpha_threshold || state.texture_edge || state.noise || state.invisible;
+    state.alpha_compute = state.blend_enable || state.alpha_threshold || state.texture_edge ||
+                          state.noise || state.invisible;
     return state;
 }
 
