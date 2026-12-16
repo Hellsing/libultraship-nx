@@ -4752,12 +4752,14 @@ static void gfx_step() {
     auto& cmd = g_exec_stack.currCmd();
     auto cmd0 = cmd;
     int8_t opcode = (int8_t)(cmd->words.w0 >> 24);
+#if defined(LUS_ENABLE_RENDER_DIAGNOSTICS) && LUS_ENABLE_RENDER_DIAGNOSTICS
     static uint32_t renderDiagStepNo = 0;
     ++renderDiagStepNo;
     LUS_RENDER_DIAG_INTERP_TRACE("step n=%u ptr=%p op=0x%02x depth=%zu w0=%08x w1=%08x",
                              (unsigned)renderDiagStepNo, (const void*)cmd, (unsigned)(uint8_t)opcode,
                              g_exec_stack.cmd_stack.size(),
                              (unsigned)cmd->words.w0, (unsigned)cmd->words.w1);
+#endif
 
 #ifdef USE_GBI_TRACE
     if (cmd->words.trace.valid &&

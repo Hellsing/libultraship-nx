@@ -1986,6 +1986,7 @@ struct GfxRenderingAPIDeko3d::Impl {
         LUS_RENDER_DIAG_BACKEND_TRACE("draw_enter len=%zu tris=%zu recording=%d prog=%p valid=%d",
                              lenFloats, numTris, Recording() ? 1 : 0, (void*)curProg,
                              (curProg != nullptr && curProg->valid) ? 1 : 0);
+#if defined(LUS_ENABLE_RENDER_DIAGNOSTICS) && LUS_ENABLE_RENDER_DIAGNOSTICS
         static bool tracedFirstDraw = false;
         const bool traceThisDraw = !tracedFirstDraw;
         if (traceThisDraw) {
@@ -1994,6 +1995,7 @@ struct GfxRenderingAPIDeko3d::Impl {
                                      Recording() ? 1 : 0, curProg != nullptr ? 1 : 0,
                                      (curProg != nullptr && curProg->valid) ? 1 : 0, numTris);
         }
+#endif
         if (!Recording() || !curProg || !curProg->valid || numTris == 0) {
             LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoDraw, RenderDiagPhase::Return, lenFloats, numTris);
             LUS_RENDER_DIAG_BACKEND_TRACE("draw_return reason=early");
@@ -2044,9 +2046,11 @@ struct GfxRenderingAPIDeko3d::Impl {
         dkCmdBufBindVtxBuffer(cmdbuf, 0, gpu, bytes);
         dkCmdBufDraw(cmdbuf, DkPrimitive_Triangles, (uint32_t)numTris * 3, 1, 0, 0);
         LUS_RENDER_DIAG_BACKEND_TRACE("draw_cmdbuf_record_return");
+#if defined(LUS_ENABLE_RENDER_DIAGNOSTICS) && LUS_ENABLE_RENDER_DIAGNOSTICS
         if (traceThisDraw) {
             LUS_RENDER_DIAG_SHADER_TRACE("first_game_draw_return tris=%zu", numTris);
         }
+#endif
         LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoDraw, RenderDiagPhase::Return, lenFloats, numTris);
         LUS_RENDER_DIAG_BACKEND_TRACE("draw_return ok=1");
     }

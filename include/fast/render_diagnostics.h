@@ -77,7 +77,10 @@ struct RenderDiagCallbacks {
 };
 
 // Replaces (or clears, with nullptr) the active callback table and resets the
-// per-channel trace counters. Safe to call from any thread at any time.
+// per-channel trace counters. Thread-safe; callbacks are snapshotted under a
+// lock and invoked outside it, so a callback already in flight may still
+// receive the previous user pointer after this function returns. Keep user
+// data alive until emitters quiesce (or use stateless callbacks).
 void SetRenderDiagnostics(const RenderDiagCallbacks* callbacks);
 
 // Enables or disables trace delivery for one channel. Stage notifications are
@@ -99,6 +102,14 @@ void RenderDiagStageEvent(RenderDiagStage stage, RenderDiagPhase phase, int64_t 
 #define LUS_RENDER_DIAG_BACKEND_TRACE(...) \
     LUS_RENDER_DIAG_TRACE(::Fast::RenderDiagChannel::Backend, __VA_ARGS__)
 #else
+// Keep the same public integration API available in the default OFF build as
+// inert inline no-ops: callers compile and link without emitting any SDK
+// diagnostic symbols or format strings.
+inline void SetRenderDiagnostics(const RenderDiagCallbacks*) {}
+inline void SetRenderDiagChannelEnabled(RenderDiagChannel, bool) {}
+inline bool IsRenderDiagChannelEnabled(RenderDiagChannel) {
+    return false;
+}
 #define LUS_RENDER_DIAG_TRACE(channel, ...) ((void)0)
 #define LUS_RENDER_DIAG_STAGE(stage, phase, v0, v1) ((void)0)
 #define LUS_RENDER_DIAG_SHADER_TRACE(...) ((void)0)

@@ -3,7 +3,7 @@ file(GLOB Source_Files__TopLevel CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOUR
 list(FILTER Source_Files__TopLevel EXCLUDE REGEX "^render_diagnostics\\.cpp$")
 if(LUS_ENABLE_RENDER_DIAGNOSTICS)
     list(APPEND Source_Files__TopLevel "render_diagnostics.cpp")
-    target_compile_definitions(libultraship PRIVATE LUS_ENABLE_RENDER_DIAGNOSTICS=1)
+    target_compile_definitions(libultraship PUBLIC LUS_ENABLE_RENDER_DIAGNOSTICS=1)
 endif()
 
 source_group("" FILES ${Source_Files__TopLevel})
