@@ -27,6 +27,7 @@
 
 #ifndef LUS_RENDER_SEMANTICS_LEGACY_CONTROL
 #include "fast/n64_rdp.h"
+#include "fast/combiner_generation.h"
 #else
 #include "fast/lus_gbi.h"
 #endif
@@ -409,6 +410,77 @@ void CheckAllTemplates(const char* label, const std::string& shader_root,
     }
 }
 
+uint32_t ColorComb(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    return (a & 0xf) | ((b & 0xf) << 4) | ((c & 0x1f) << 8) | ((d & 7) << 13);
+}
+
+uint32_t AlphaComb(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    return (a & 7) | ((b & 7) << 3) | ((c & 7) << 6) | ((d & 7) << 9);
+}
+
+uint64_t CombineMode(uint32_t rgb0, uint32_t alpha0, uint32_t rgb1, uint32_t alpha1) {
+    return static_cast<uint64_t>(rgb0) |
+           (static_cast<uint64_t>(alpha0) << 16) |
+           (static_cast<uint64_t>(rgb1) << 28) |
+           (static_cast<uint64_t>(alpha1) << 44);
+}
+
+uint32_t CombinerNibble(uint64_t shader_id0, int cycle, int channel, int slot) {
+    return static_cast<uint32_t>((shader_id0 >> (cycle * 32 + channel * 16 + slot * 4)) & 0xf);
+}
+
+void TestFirstCycleAlphaPreservation() {
+    // Two-cycle combiner: cycle-0 alpha is TEXEL0.a and cycle-1 output ignores
+    // COMBINED entirely (its alpha is constant 1). With no alpha compare the
+    // unused cycle-0 alpha can be optimized away; with G_AC_THRESHOLD or
+    // G_AC_DITHER, cycle 0 supplies the alpha-compare reference and the real
+    // combiner generator must preserve it while cycle 1 still writes constant 1.
+    const uint64_t combine_mode = CombineMode(
+        ColorComb(0, 0, 0, G_CCMUX_TEXEL0), AlphaComb(0, 0, 0, G_ACMUX_TEXEL0),
+        ColorComb(0, 0, 0, G_CCMUX_1), AlphaComb(0, 0, 0, G_ACMUX_1));
+    auto CheckMatrix = [&](uint64_t options, uint32_t expected_cycle0_alpha, const char* what) {
+        ColorCombinerKey key{combine_mode, options, 0};
+        const Fast::ColorCombinerGeneration gen = Fast::GenerateColorCombiner(key);
+        Check(CombinerNibble(gen.shader_id0, 0, 1, 3) == expected_cycle0_alpha, what);
+        Check(CombinerNibble(gen.shader_id0, 1, 1, 3) == SHADER_1,
+              "2-cycle alpha compare leaves final-cycle alpha output unchanged");
+    };
+    CheckMatrix(SHADER_OPT(_2CYC) | SHADER_OPT(ALPHA) | SHADER_OPT(ALPHA_THRESHOLD),
+                SHADER_TEXEL0,
+                "2-cycle AC_THRESHOLD preserves cycle-0 alpha when cycle 1 ignores COMBINED");
+    CheckMatrix(SHADER_OPT(_2CYC) | SHADER_OPT(ALPHA) | SHADER_OPT(NOISE),
+                SHADER_TEXEL0,
+                "2-cycle AC_DITHER preserves cycle-0 alpha when cycle 1 ignores COMBINED");
+    CheckMatrix(SHADER_OPT(_2CYC) | SHADER_OPT(ALPHA), SHADER_0,
+                "2-cycle AC_NONE with alpha compute still optimizes away unused cycle-0 alpha");
+
+    {
+        ColorCombinerKey key{combine_mode,
+                             SHADER_OPT(_2CYC) | SHADER_OPT(ALPHA) | SHADER_OPT(ALPHA_THRESHOLD), 0};
+        const Fast::ColorCombinerGeneration gen = Fast::GenerateColorCombiner(key);
+        CCFeatures features{};
+        gfx_cc_get_features(gen.shader_id0, gen.shader_id1, &features);
+        Check(features.c[0][1][3] == SHADER_TEXEL0,
+              "gfx_cc_get_features exposes preserved cycle-0 alpha D slot");
+        Check(features.opt_2cyc && features.opt_alpha && features.opt_alpha_threshold,
+              "gfx_cc_get_features derives 2-cycle threshold options");
+        Check(!features.opt_noise, "gfx_cc_get_features keeps dither off for threshold mode");
+    }
+    {
+        ColorCombinerKey key{combine_mode,
+                             SHADER_OPT(_2CYC) | SHADER_OPT(ALPHA) | SHADER_OPT(NOISE), 0};
+        const Fast::ColorCombinerGeneration gen = Fast::GenerateColorCombiner(key);
+        CCFeatures features{};
+        gfx_cc_get_features(gen.shader_id0, gen.shader_id1, &features);
+        Check(features.c[0][1][3] == SHADER_TEXEL0,
+              "gfx_cc_get_features exposes preserved cycle-0 alpha for dither");
+        Check(features.opt_2cyc && features.opt_alpha && features.opt_noise,
+              "gfx_cc_get_features derives 2-cycle dither options");
+        Check(!features.opt_alpha_threshold,
+              "gfx_cc_get_features keeps threshold off for dither mode");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -678,6 +750,8 @@ int main(int argc, char** argv) {
             }
         }
     }
+
+    TestFirstCycleAlphaPreservation();
 
     std::printf("RESULT: %s checks=%d failures=%d\n",
                 g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
