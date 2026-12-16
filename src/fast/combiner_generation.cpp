@@ -56,9 +56,11 @@ ColorCombinerGeneration GenerateColorCombiner(const ColorCombinerKey& key) {
                 // First cycle RGB not used, so clear it away
                 c[0][0][0] = c[0][0][1] = c[0][0][2] = c[0][0][3] = G_CCMUX_0;
             }
-            if (rgbC != G_CCMUX_COMBINED_ALPHA && alphaA != G_ACMUX_COMBINED && alphaB != G_ACMUX_COMBINED &&
-                alphaD != G_ACMUX_COMBINED) {
-                // First cycle ALPHA not used, so clear it away
+            const bool alpha_compare_uses_cycle0 =
+                (key.options & (SHADER_OPT(ALPHA_THRESHOLD) | SHADER_OPT(NOISE))) != 0;
+            if (!alpha_compare_uses_cycle0 && rgbC != G_CCMUX_COMBINED_ALPHA && alphaA != G_ACMUX_COMBINED &&
+                alphaB != G_ACMUX_COMBINED && alphaD != G_ACMUX_COMBINED) {
+                // First cycle ALPHA not used by cycle 1 or alpha comparison, so clear it away.
                 c[0][1][0] = c[0][1][1] = c[0][1][2] = c[0][1][3] = G_ACMUX_0;
             }
         }
