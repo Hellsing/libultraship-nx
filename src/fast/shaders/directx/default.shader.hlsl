@@ -312,6 +312,11 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         if (alpha_compare < alpha_threshold) discard;
     @end
 
+    @if(o_alpha && o_noise)
+        float2 coords = screenSpace.xy * noise_scale;
+        if (alpha_compare < random(float3(floor(coords), noise_frame))) discard;
+    @end
+
     @if(o_texture_edge && o_alpha)
         if (texel.a > 0.19) texel.a = 1.0; else discard;
     @end
@@ -333,10 +338,6 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         texel.rgb = lerp(texel.rgb, new_texel, input.grayscale.a);
     @end
 
-    @if(o_alpha && o_noise)
-        float2 coords = screenSpace.xy * noise_scale;
-        texel.a *= round(saturate(random(float3(floor(coords), noise_frame)) + texel.a - 0.5));
-    @end
 
     @if(o_alpha)
         @if(o_invisible)

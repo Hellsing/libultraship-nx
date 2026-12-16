@@ -66,12 +66,9 @@ static void VertexArraySetAttribs(ShaderProgram* prg) {
     }
 }
 
-void GfxRenderingAPIOGL::SetUniforms(ShaderProgram* prg) const {
-    glUniform1i(prg->frameCountLocation, mFrameCount);
-    glUniform1f(prg->noiseScaleLocation, mCurrentNoiseScale);
-}
-
 void GfxRenderingAPIOGL::SetPerDrawUniforms() {
+    glUniform1i(mCurrentShaderProgram->frameCountLocation, mFrameCount);
+    glUniform1f(mCurrentShaderProgram->noiseScaleLocation, mCurrentNoiseScale);
     glUniform1f(mCurrentShaderProgram->prim_depth_location, mCurrentPrimDepth);
     glUniform1f(mCurrentShaderProgram->alpha_threshold_location, mCurrentAlphaThreshold);
 
@@ -108,7 +105,6 @@ void GfxRenderingAPIOGL::LoadShader(ShaderProgram* new_prg) {
         VertexArraySetAttribs(new_prg);
         mLastLoadedShader = new_prg;
     }
-    SetUniforms(new_prg);
 }
 
 #define RAND_NOISE "((random(vec3(floor(gl_FragCoord.xy * noise_scale), float(frame_count))) + 1.0) / 2.0)"

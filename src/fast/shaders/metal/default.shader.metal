@@ -273,6 +273,11 @@ fragment FragOut fragmentShader(
         if (alpha_compare < drawUniforms.alpha_threshold) discard_fragment();
     @end
 
+    @if(o_alpha && o_noise)
+        float2 coords = in.position.xy * frameUniforms.noiseScale;
+        if (alpha_compare < random(float3(floor(coords), float(frameUniforms.frameCount)))) discard_fragment();
+    @end
+
     @if(o_texture_edge && o_alpha)
         if (texel.w > 0.19) texel.w = 1.0; else discard_fragment();
     @end
@@ -295,10 +300,6 @@ fragment FragOut fragmentShader(
         texel.xyz = mix(texel.xyz, new_texel, in.grayscale.w);
     @end
 
-    @if(o_alpha && o_noise)
-        float2 coords = in.position.xy * frameUniforms.noiseScale;
-        texel.w *= round(saturate(random(float3(floor(coords), float(frameUniforms.frameCount))) + texel.w - 0.5));
-    @end
 
     FragOut out;
     @if(o_alpha)

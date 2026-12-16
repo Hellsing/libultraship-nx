@@ -276,12 +276,12 @@
             if (alpha_compare < alpha_threshold) discard;
         @end
 
-        @if(o_texture_edge && o_alpha)
-            if (texel.a > 0.19) texel.a = 1.0; else discard;
+        @if(o_alpha && o_noise)
+            if (alpha_compare < random(vec3(floor(gl_FragCoord.xy * noise_scale), float(frame_count)))) discard;
         @end
 
-        @if(o_alpha && o_noise)
-            texel.a *= floor(clamp(random(vec3(floor(gl_FragCoord.xy * noise_scale), float(frame_count))) + texel.a, 0.0, 1.0));
+        @if(o_texture_edge && o_alpha)
+            if (texel.a > 0.19) texel.a = 1.0; else discard;
         @end
 
         @if(o_grayscale)
