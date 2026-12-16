@@ -21,7 +21,8 @@ class SdkContractTests(unittest.TestCase):
                        "n64_alpha_threshold_from_blend_color", "255.0f",
                        "n64_alpha_compare_passes", "n64_derive_rdp_state",
                        "alpha_compute", "blend_enable", "alpha_threshold",
-                       "texture_edge"):
+                       "texture_edge", "N64AlphaCompare", "coverage_modulation",
+                       "alpha_coverage_select", "aa_coverage"):
             self.assertIn(needle, helper)
         self.assertNotIn("32767.0f", helper)
 

@@ -589,6 +589,130 @@ void TestAlphaDitherRandomThreshold(const std::string& shader_root) {
     }
 }
 
+template <typename State>
+bool HasAlphaCompareField(const State&) {
+    if constexpr (requires { std::declval<State>().alpha_compare; }) {
+        return true;
+    } else {
+        return false;
+    }
+}
+
+template <typename State>
+int RawAlphaCompare(const State& s) {
+    if constexpr (requires { s.alpha_compare; }) {
+        return static_cast<int>(s.alpha_compare);
+    } else {
+        return -1;
+    }
+}
+
+template <typename State>
+bool HasFieldCoverageModulation(const State&) {
+    if constexpr (requires { std::declval<State>().coverage_modulation; }) {
+        return true;
+    } else {
+        return false;
+    }
+}
+
+template <typename State>
+bool CoverageModulation(const State& s) {
+    if constexpr (requires { s.coverage_modulation; }) {
+        return s.coverage_modulation;
+    } else {
+        return false;
+    }
+}
+
+template <typename State>
+bool AlphaCoverageSelect(const State& s) {
+    if constexpr (requires { s.alpha_coverage_select; }) {
+        return s.alpha_coverage_select;
+    } else {
+        return false;
+    }
+}
+
+template <typename State>
+bool AaCoverage(const State& s) {
+    if constexpr (requires { s.aa_coverage; }) {
+        return s.aa_coverage;
+    } else {
+        return false;
+    }
+}
+
+void TestCoverageDoesNotForceAlphaCompare(const std::string& shader_root) {
+    // G_RM_AA_ZB_XLU_LINE has CVG_X_ALPHA, ALPHA_CVG_SEL and AA_EN and uses
+    // GPU alpha blending, but its actual alpha-compare mode is G_AC_NONE.
+    // Coverage state must be recorded separately and must not force a
+    // G_AC_THRESHOLD discard or the non-blended 0.19 cutout.
+    const Fast::N64RdpRenderState xlu_line =
+        Fast::n64_derive_rdp_state(G_RM_AA_ZB_XLU_LINE | G_RM_AA_ZB_XLU_LINE2, 0, false);
+    Check(xlu_line.blend_enable, "XLU line state enables GPU blending");
+    Check(xlu_line.alpha_compute, "XLU line state computes alpha for blending");
+    Check(!xlu_line.alpha_threshold,
+          "CVG_X_ALPHA + XLU blending with G_AC_NONE does not force alpha threshold");
+    Check(!xlu_line.noise, "CVG_X_ALPHA + XLU blending does not force alpha dither");
+    Check(!xlu_line.texture_edge,
+          "XLU line state does not use the legacy non-blended TEX_EDGE approximation");
+    Check(HasAlphaCompareField(xlu_line),
+          "N64RdpRenderState exposes separate alpha_compare field");
+    Check(RawAlphaCompare(xlu_line) == 0,
+          "XLU AC_NONE stores N64AlphaCompare::None");
+    Check(HasFieldCoverageModulation(xlu_line),
+          "N64RdpRenderState exposes separate coverage_modulation field");
+    Check(CoverageModulation(xlu_line) && AlphaCoverageSelect(xlu_line) && AaCoverage(xlu_line),
+          "XLU line state records CVG_X_ALPHA, ALPHA_CVG_SEL and AA_EN separately");
+    Check(RawAlphaCompare(Fast::n64_derive_rdp_state(G_AC_THRESHOLD, 0, false)) == 1,
+          "G_AC_THRESHOLD maps to N64AlphaCompare::Threshold");
+    Check(RawAlphaCompare(Fast::n64_derive_rdp_state(G_AC_DITHER, 0, false)) == 3,
+          "G_AC_DITHER maps to N64AlphaCompare::Dither");
+    Check(RawAlphaCompare(Fast::n64_derive_rdp_state(0, 0, false)) == 0,
+          "G_AC_NONE maps to N64AlphaCompare::None");
+
+    // Each coverage bit is independent.
+    const Fast::N64RdpRenderState cvg_only =
+        Fast::n64_derive_rdp_state(CVG_X_ALPHA, 0, false);
+    Check(CoverageModulation(cvg_only) && !AlphaCoverageSelect(cvg_only) && !AaCoverage(cvg_only),
+          "CVG_X_ALPHA sets only coverage_modulation");
+    Check(cvg_only.texture_edge,
+          "non-blended CVG_X_ALPHA keeps legacy texture-edge approximation");
+    const Fast::N64RdpRenderState sel_only =
+        Fast::n64_derive_rdp_state(ALPHA_CVG_SEL, 0, false);
+    Check(!CoverageModulation(sel_only) && AlphaCoverageSelect(sel_only) && !AaCoverage(sel_only),
+          "ALPHA_CVG_SEL sets only alpha_coverage_select");
+    Check(!sel_only.texture_edge, "ALPHA_CVG_SEL alone is not CVG_X_ALPHA");
+    const Fast::N64RdpRenderState aa_only = Fast::n64_derive_rdp_state(AA_EN, 0, false);
+    Check(!CoverageModulation(aa_only) && !AlphaCoverageSelect(aa_only) && AaCoverage(aa_only),
+          "AA_EN sets only aa_coverage");
+    Check(!aa_only.texture_edge, "AA_EN alone is not CVG_X_ALPHA");
+
+    for (Platform platform : { Platform::Deko3d, Platform::OpenGL, Platform::DirectX, Platform::Metal }) {
+        std::string out;
+        Check(ProcessTemplate(TemplatePath(shader_root, platform),
+                              FeaturesFromState(xlu_line), false, &out),
+              "CVG_X_ALPHA + XLU AC_NONE template processes");
+        Check(!Contains(out, "discard;") && !Contains(out, "discard_fragment();") &&
+                  !Contains(out, "> 0.19") && !Contains(out, "if (alpha_compare"),
+              "CVG_X_ALPHA + XLU AC_NONE shader has no alpha compare/discard or 0.19 cutoff");
+    }
+    const uint32_t tex_edge = G_RM_TEX_EDGE | G_RM_TEX_EDGE2;
+    const Fast::N64RdpRenderState edge_none =
+        Fast::n64_derive_rdp_state(tex_edge, 0, false);
+    Check(edge_none.texture_edge && !edge_none.alpha_threshold && edge_none.alpha_compute,
+          "TEX_EDGE AC_NONE keeps legacy 0.19 coverage approximation without alpha threshold");
+    const Fast::N64RdpRenderState edge_threshold =
+        Fast::n64_derive_rdp_state(tex_edge | G_AC_THRESHOLD, 0, false);
+    Check(edge_threshold.texture_edge && edge_threshold.alpha_threshold && edge_threshold.alpha_compute,
+          "TEX_EDGE AC_THRESHOLD preserves both exact threshold and coverage approximation");
+    const Fast::N64RdpRenderState xlu_threshold =
+        Fast::n64_derive_rdp_state((G_RM_AA_ZB_XLU_LINE | G_RM_AA_ZB_XLU_LINE2) | G_AC_THRESHOLD, 0, false);
+    Check(xlu_threshold.blend_enable && xlu_threshold.alpha_threshold && !xlu_threshold.texture_edge,
+          "CVG_X_ALPHA + XLU AC_THRESHOLD tests actual threshold without 0.19 cutout");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -692,8 +816,8 @@ int main(int argc, char** argv) {
                false, false);
     CheckState("AC_DITHER + AC threshold bits", 0x0C084003u, one_cycle, false,
                true, false, false, false, true, false, false, false, false);
-    CheckState("CVG_X_ALPHA + XLU blend (edge cutout)", G_RM_AA_ZB_XLU_LINE | G_RM_AA_ZB_XLU_LINE2,
-               one_cycle, false, true, true, false, false, false, false, true,
+    CheckState("CVG_X_ALPHA + XLU blend AC_NONE", G_RM_AA_ZB_XLU_LINE | G_RM_AA_ZB_XLU_LINE2,
+               one_cycle, false, true, true, false, false, false, false, false,
                false, false);
     CheckState("invisible blender", 0x03110000u, one_cycle, false,
                true, false, false, false, false, false, false, true, false);
@@ -862,6 +986,7 @@ int main(int argc, char** argv) {
     TestFirstCycleAlphaPreservation();
     TestTwoCycleAlphaCompareReference(shader_root);
     TestAlphaDitherRandomThreshold(shader_root);
+    TestCoverageDoesNotForceAlphaCompare(shader_root);
 
     std::printf("RESULT: %s checks=%d failures=%d\n",
                 g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
