@@ -150,16 +150,108 @@ void TestTraceBoundAndReset() {
     auto events = Events();
     Check(events.size() == Fast::kRenderDiagTraceLimit,
           "trace limit caps a single channel at exactly 4096 events");
+    Check(Fast::RenderDiagGetTraceDropped(Fast::RenderDiagChannel::Shader) == 5000 - Fast::kRenderDiagTraceLimit,
+          "exhausted shader trace budget reports exact dropped count");
+    Check(Fast::RenderDiagGetTraceDropped(Fast::RenderDiagChannel::Interp) == 0 &&
+              Fast::RenderDiagGetTraceDropped(Fast::RenderDiagChannel::Backend) == 0,
+          "dropped accounting is per channel");
     ClearEvents();
     LUS_RENDER_DIAG_INTERP_TRACE("other_channel");
     events = Events();
     Check(events.size() == 1 && events[0].channel == Fast::RenderDiagChannel::Interp,
           "trace budget is per channel");
+    Fast::SetRenderDiagChannelEnabled(Fast::RenderDiagChannel::Backend, false);
+    LUS_RENDER_DIAG_BACKEND_TRACE("disabled_channel");
+    Check(Fast::RenderDiagGetTraceDropped(Fast::RenderDiagChannel::Backend) == 0,
+          "intentionally disabled trace channel is not counted as dropped");
+    Fast::SetRenderDiagChannelEnabled(Fast::RenderDiagChannel::Backend, true);
     RegisterCapture();
+    Check(Fast::RenderDiagGetTraceDropped(Fast::RenderDiagChannel::Shader) == 0,
+          "callback registration resets trace dropped counters");
     LUS_RENDER_DIAG_SHADER_TRACE("after_reset");
     events = Events();
     Check(events.size() == 1 && events[0].message == "after_reset",
           "callback registration resets trace budgets");
+}
+
+void TestLateStagesCountersAndDetail() {
+    RegisterCapture();
+    Check(!Fast::RenderDiagDetailEnabled(),
+          "detail stage flag starts disabled after registration");
+    ClearEvents();
+    LUS_RENDER_DIAG_STAGE(Fast::RenderDiagStage::DekoWaitIdle, Fast::RenderDiagPhase::Enter, 7, 8);
+    LUS_RENDER_DIAG_STAGE(Fast::RenderDiagStage::InterpTextureImport, Fast::RenderDiagPhase::Return, 9, 10);
+    LUS_RENDER_DIAG_STAGE(Fast::RenderDiagStage::DekoTextureUpload, Fast::RenderDiagPhase::Point, 11, 12);
+    LUS_RENDER_DIAG_STAGE(Fast::RenderDiagStage::DekoDeferred, Fast::RenderDiagPhase::Enter, 13, 14);
+    LUS_RENDER_DIAG_STAGE(Fast::RenderDiagStage::DekoSwapchain, Fast::RenderDiagPhase::Return, 15, 16);
+    LUS_RENDER_DIAG_STAGE(Fast::RenderDiagStage::InterpCommand, Fast::RenderDiagPhase::Point, 17, 18);
+    auto events = Events();
+    Check(events.size() == 6, "new late-stage hooks deliver events");
+    if (events.size() == 6) {
+        Check(events[0].stage == Fast::RenderDiagStage::DekoWaitIdle &&
+                  events[0].phase == Fast::RenderDiagPhase::Enter &&
+                  events[0].v0 == 7 && events[0].v1 == 8,
+              "DekoWaitIdle payload delivered");
+        Check(events[1].stage == Fast::RenderDiagStage::InterpTextureImport &&
+                  events[1].phase == Fast::RenderDiagPhase::Return &&
+                  events[1].v0 == 9 && events[1].v1 == 10,
+              "InterpTextureImport payload delivered");
+        Check(events[2].stage == Fast::RenderDiagStage::DekoTextureUpload &&
+                  events[2].phase == Fast::RenderDiagPhase::Point &&
+                  events[2].v0 == 11 && events[2].v1 == 12,
+              "DekoTextureUpload payload delivered");
+        Check(events[3].stage == Fast::RenderDiagStage::DekoDeferred &&
+                  events[3].phase == Fast::RenderDiagPhase::Enter &&
+                  events[3].v0 == 13 && events[3].v1 == 14,
+              "DekoDeferred payload delivered");
+        Check(events[4].stage == Fast::RenderDiagStage::DekoSwapchain &&
+                  events[4].phase == Fast::RenderDiagPhase::Return &&
+                  events[4].v0 == 15 && events[4].v1 == 16,
+              "DekoSwapchain payload delivered");
+        Check(events[5].stage == Fast::RenderDiagStage::InterpCommand &&
+                  events[5].phase == Fast::RenderDiagPhase::Point &&
+                  events[5].v0 == 17 && events[5].v1 == 18,
+              "InterpCommand payload delivered");
+    }
+    Fast::RenderDiagSetDetailEnabled(true);
+    Check(Fast::RenderDiagDetailEnabled(),
+          "detail stage flag toggles on for late activation");
+    Fast::RenderDiagSetDetailEnabled(false);
+    Check(!Fast::RenderDiagDetailEnabled(),
+          "detail stage flag toggles off after late window");
+
+    RegisterCapture();
+    Check(Fast::RenderDiagGetCounter(Fast::RenderDiagCounter::InterpCommands) == 0,
+          "counters reset on registration");
+    Fast::RenderDiagAddCounter(Fast::RenderDiagCounter::InterpCommands, 3);
+    Fast::RenderDiagAddCounter(Fast::RenderDiagCounter::InterpCommands, 4);
+    Fast::RenderDiagAddCounter(Fast::RenderDiagCounter::DekoDraws, 2);
+    Check(Fast::RenderDiagGetCounter(Fast::RenderDiagCounter::InterpCommands) == 7,
+          "counter add accumulates");
+    Check(Fast::RenderDiagGetCounter(Fast::RenderDiagCounter::DekoDraws) == 2,
+          "counters are independent");
+    Fast::RenderDiagAddCounter(Fast::RenderDiagCounter::Count, 5);
+    Check(Fast::RenderDiagGetCounter(Fast::RenderDiagCounter::Count) == 0 &&
+              Fast::RenderDiagGetCounter(static_cast<Fast::RenderDiagCounter>(99)) == 0,
+          "out-of-range counter ignored");
+    Fast::RenderDiagSetDetailEnabled(false);
+}
+
+void TestCounterConcurrency() {
+    RegisterCapture();
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([] {
+            for (int i = 0; i < 2500; ++i) {
+                LUS_RENDER_DIAG_ADD_COUNTER(Fast::RenderDiagCounter::InterpTrisSubmitted, 1);
+            }
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    Check(Fast::RenderDiagGetCounter(Fast::RenderDiagCounter::InterpTrisSubmitted) == 10000,
+          "concurrent counter adds are exact");
 }
 
 struct AtomicCounters {
@@ -227,6 +319,8 @@ int main() {
     TestChannelToggleAndStageIndependence();
     TestLongMessageTruncation();
     TestTraceBoundAndReset();
+    TestLateStagesCountersAndDetail();
+    TestCounterConcurrency();
     TestConcurrentThreads();
     Fast::SetRenderDiagnostics(nullptr);
     std::printf("RESULT: %s checks=%d failures=%d\n", g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
@@ -254,6 +348,17 @@ int main() {
     Fast::SetRenderDiagnostics(&callbacks);
     Fast::SetRenderDiagChannelEnabled(Fast::RenderDiagChannel::Shader, true);
     if (Fast::IsRenderDiagChannelEnabled(Fast::RenderDiagChannel::Shader)) {
+        return 1;
+    }
+    Fast::RenderDiagAddCounter(Fast::RenderDiagCounter::InterpCommands, 5);
+    if (Fast::RenderDiagGetCounter(Fast::RenderDiagCounter::InterpCommands) != 0) {
+        return 1;
+    }
+    if (Fast::RenderDiagGetTraceDropped(Fast::RenderDiagChannel::Shader) != 0) {
+        return 1;
+    }
+    Fast::RenderDiagSetDetailEnabled(true);
+    if (Fast::RenderDiagDetailEnabled()) {
         return 1;
     }
     std::printf("RESULT: PASS checks=1 failures=0\n");
