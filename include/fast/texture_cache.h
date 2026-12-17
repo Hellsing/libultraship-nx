@@ -1,0 +1,207 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <list>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace Fast {
+
+#define TEXTURE_CACHE_MAX_SIZE 1024
+
+struct TextureCacheKey {
+    const uint8_t* texture_addr;
+    const uint8_t* palette_addrs[2];
+    uint8_t fmt, siz;
+    uint8_t palette_index;
+    uint32_t size_bytes;
+
+    bool operator==(const TextureCacheKey&) const noexcept = default;
+
+    struct Hasher {
+        size_t operator()(const TextureCacheKey& key) const noexcept {
+            uintptr_t addr = (uintptr_t)key.texture_addr;
+            return (size_t)(addr ^ (addr >> 5));
+        }
+    };
+};
+
+typedef std::unordered_map<TextureCacheKey, struct TextureCacheValue, TextureCacheKey::Hasher> TextureCacheMap;
+typedef std::pair<const TextureCacheKey, struct TextureCacheValue> TextureCacheNode;
+
+struct TextureCacheValue {
+    uint32_t texture_id;
+    uint8_t cms, cmt;
+    bool linear_filter;
+
+    std::list<struct TextureCacheMapIter>::iterator lru_location;
+};
+
+struct TextureCacheMapIter {
+    TextureCacheMap::iterator it;
+};
+
+// Build the cache key exactly as Interpreter::ImportTexture does. CI keys use
+// the original DRAM palette source addresses so the same texture drawn with a
+// different palette gets a separate entry.
+inline TextureCacheKey MakeTextureCacheKey(const uint8_t* origAddr, uint8_t fmt, uint8_t siz,
+                                           uint8_t paletteIndex, const uint8_t* paletteDram0,
+                                           const uint8_t* paletteDram1, uint32_t origSizeBytes) {
+    TextureCacheKey key{};
+    key.texture_addr = origAddr;
+    if (fmt == 2) { // G_IM_FMT_CI
+        if (siz == 0) { // G_IM_SIZ_4b
+            uint8_t palSlot = paletteIndex / 8;
+            key.palette_addrs[0] = palSlot == 0 ? paletteDram0 : nullptr;
+            key.palette_addrs[1] = palSlot == 1 ? paletteDram1 : nullptr;
+        } else {
+            key.palette_addrs[0] = paletteDram0;
+            key.palette_addrs[1] = paletteDram1;
+        }
+    }
+    key.fmt = fmt;
+    key.siz = siz;
+    key.palette_index = paletteIndex;
+    key.size_bytes = origSizeBytes;
+    return key;
+}
+
+struct GfxTextureCache {
+    TextureCacheMap map;
+    std::list<TextureCacheMapIter> lru;
+    std::vector<uint32_t> free_texture_ids;
+
+    // Find a cached key and move it to the most-recently-used position.
+    TextureCacheNode* Find(const TextureCacheKey& key) {
+        auto it = map.find(key);
+        if (it == map.end()) {
+            return nullptr;
+        }
+        lru.splice(lru.end(), lru, it->second.lru_location);
+        return &*it;
+    }
+
+    TextureCacheNode* Insert(const TextureCacheKey& key, uint32_t texture_id) {
+        auto it = map.insert(std::make_pair(key, TextureCacheValue())).first;
+        TextureCacheNode* node = &*it;
+        node->second.texture_id = texture_id;
+        node->second.lru_location = lru.insert(lru.end(), { it });
+        return node;
+    }
+
+    // Evict the least-recently-used entry. Returns its texture id, which is
+    // added to free_texture_ids for reuse. Nulls rendering-state pointers that
+    // referenced the removed node.
+    uint32_t EvictLeastRecentlyUsed(TextureCacheNode** textures, size_t texture_count) {
+        if (lru.empty()) {
+            return UINT32_MAX;
+        }
+        auto it = lru.front().it;
+        const uint32_t texture_id = it->second.texture_id;
+        free_texture_ids.push_back(texture_id);
+        for (size_t j = 0; j < texture_count; ++j) {
+            if (textures[j] == &*it) {
+                textures[j] = nullptr;
+            }
+        }
+        map.erase(it);
+        lru.pop_front();
+        return texture_id;
+    }
+
+    void Clear(TextureCacheNode** textures, size_t texture_count) {
+        for (const auto& entry : map) {
+            free_texture_ids.push_back(entry.second.texture_id);
+        }
+        map.clear();
+        lru.clear();
+        // Pre-allocate buckets so the map never rehashes during normal operation.
+        // Rehashing invalidates all iterators, including those stored in LRU entries.
+        map.reserve(TEXTURE_CACHE_MAX_SIZE);
+        for (size_t j = 0; j < texture_count; ++j) {
+            textures[j] = nullptr;
+        }
+    }
+
+    size_t DeleteExact(const uint8_t* origAddr, TextureCacheNode** textures, size_t texture_count) {
+        size_t removed = 0;
+        while (map.bucket_count() > 0) {
+            TextureCacheKey key{}; // bucket index only depends on the address
+            key.texture_addr = origAddr;
+            size_t bucket = map.bucket(key);
+            bool again = false;
+            for (auto it = map.begin(bucket); it != map.end(bucket); ++it) {
+                if (it->first.texture_addr == origAddr) {
+                    for (size_t j = 0; j < texture_count; ++j) {
+                        if (textures[j] == &*it) {
+                            textures[j] = nullptr;
+                        }
+                    }
+                    lru.erase(it->second.lru_location);
+                    free_texture_ids.push_back(it->second.texture_id);
+                    map.erase(it->first);
+                    again = true;
+                    ++removed;
+                    break;
+                }
+            }
+            if (!again) {
+                break;
+            }
+        }
+        return removed;
+    }
+
+    // Delete every cache entry whose source address lies in
+    // [origAddr, origAddr + sizeBytes). Subranges loaded by Sprite2D G_LOADTILE
+    // or chunked G_LOADBLOCK have distinct cache keys at base + offset, so an
+    // exact base-address delete does not cover a mutated source buffer.
+    size_t DeleteRange(const uint8_t* origAddr, size_t sizeBytes, TextureCacheNode** textures,
+                       size_t texture_count) {
+        if (origAddr == nullptr || sizeBytes == 0 || map.empty()) {
+            return 0;
+        }
+        const uintptr_t begin = (uintptr_t)origAddr;
+        if (sizeBytes > UINTPTR_MAX - begin) {
+            return 0;
+        }
+        const uintptr_t end = begin + sizeBytes;
+        size_t removed = 0;
+        for (auto it = map.begin(); it != map.end();) {
+            const uintptr_t addr = (uintptr_t)it->first.texture_addr;
+            if (addr >= begin && addr < end) {
+                for (size_t j = 0; j < texture_count; ++j) {
+                    if (textures[j] == &*it) {
+                        textures[j] = nullptr;
+                    }
+                }
+                lru.erase(it->second.lru_location);
+                free_texture_ids.push_back(it->second.texture_id);
+                it = map.erase(it);
+                ++removed;
+            } else {
+                ++it;
+            }
+        }
+        return removed;
+    }
+
+    // Decode OTR_G_INVALTEXCACHE. w0 low 24 bits are the optional byte range
+    // length (0 = exact address delete or full clear); w1 is the source address
+    // (0 = clear all). Returns the number of entries removed (or total entries
+    // cleared).
+    size_t InvalidateCommand(uintptr_t w0, uintptr_t w1, TextureCacheNode** textures,
+                             size_t texture_count) {
+        (void)w0;
+        if (w1 == 0) {
+            const size_t cleared = map.size();
+            Clear(textures, texture_count);
+            return cleared;
+        }
+        return DeleteExact((const uint8_t*)w1, textures, texture_count);
+    }
+};
+
+} // namespace Fast

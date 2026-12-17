@@ -73,8 +73,6 @@ std::stack<std::string> currentDir;
 #define RATIO_Y(activeFb, dims) \
     ((mFbActive ? activeFb->second.applied_height : dims.height) / (2.0f * HALF_SCREEN_HEIGHT(activeFb)))
 
-#define TEXTURE_CACHE_MAX_SIZE 1024
-
 namespace Fast {
 
 static UcodeHandlers ucode_handler_index = ucode_f3dex2;
@@ -257,17 +255,8 @@ std::shared_ptr<Ship::IResource> Interpreter::ResolveResourceCached(const char* 
 }
 
 void Interpreter::TextureCacheClear() {
-    for (const auto& entry : mTextureCache.map) {
-        mTextureCache.free_texture_ids.push_back(entry.second.texture_id);
-    }
-    mTextureCache.map.clear();
-    mTextureCache.lru.clear();
+    mTextureCache.Clear(mRenderingState.mTextures, SHADER_MAX_TEXTURES);
     mResolvedResourceCache.clear();
-    // Pre-allocate buckets so the map never rehashes during normal operation.
-    // Rehashing invalidates all iterators, including those stored in LRU entries.
-    mTextureCache.map.reserve(TEXTURE_CACHE_MAX_SIZE);
-    // Null rendering-state pointers — they pointed into map nodes that are now freed.
-    std::fill(std::begin(mRenderingState.mTextures), std::end(mRenderingState.mTextures), nullptr);
 }
 
 void Interpreter::ShaderCacheClear() {
@@ -275,27 +264,18 @@ void Interpreter::ShaderCacheClear() {
 }
 
 bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
-    TextureCacheMap::iterator it = mTextureCache.map.find(key);
     TextureCacheNode** n = &mRenderingState.mTextures[i];
 
-    if (it != mTextureCache.map.end()) {
-        mRapi->SelectTexture(i, it->second.texture_id);
-        *n = &*it;
-        mTextureCache.lru.splice(mTextureCache.lru.end(), mTextureCache.lru,
-                                 it->second.lru_location); // move to back
+    if (TextureCacheNode* node = mTextureCache.Find(key)) {
+        mRapi->SelectTexture(i, node->second.texture_id);
+        *n = node;
         return true;
     }
 
     if (mTextureCache.map.size() >= TEXTURE_CACHE_MAX_SIZE) {
         // Remove the texture that was least recently used
-        it = mTextureCache.lru.front().it;
-        mTextureCache.free_texture_ids.push_back(it->second.texture_id);
-        for (int j = 0; j < SHADER_MAX_TEXTURES; j++) {
-            if (mRenderingState.mTextures[j] == &*it)
-                mRenderingState.mTextures[j] = nullptr;
-        }
-        mTextureCache.map.erase(it);
-        mTextureCache.lru.pop_front();
+        mTextureCache.EvictLeastRecentlyUsed(mRenderingState.mTextures,
+                                             SHADER_MAX_TEXTURES);
     }
 
     uint32_t texture_id;
@@ -306,10 +286,7 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
         texture_id = mRapi->NewTexture();
     }
 
-    it = mTextureCache.map.insert(std::make_pair(key, TextureCacheValue())).first;
-    TextureCacheNode* node = &*it;
-    node->second.texture_id = texture_id;
-    node->second.lru_location = mTextureCache.lru.insert(mTextureCache.lru.end(), { it });
+    TextureCacheNode* node = mTextureCache.Insert(key, texture_id);
 
     mRapi->SelectTexture(i, texture_id);
     mRapi->SetSamplerParameters(i, false, 0, 0);
@@ -326,27 +303,12 @@ std::string_view Interpreter::GetBaseTexturePath(std::string_view path) {
 }
 
 void Interpreter::TextureCacheDelete(const uint8_t* origAddr) {
-    while (mTextureCache.map.bucket_count() > 0) {
-        TextureCacheKey key = { origAddr, { 0 }, 0, 0, 0 }; // bucket index only depends on the address
-        size_t bucket = mTextureCache.map.bucket(key);
-        bool again = false;
-        for (auto it = mTextureCache.map.begin(bucket); it != mTextureCache.map.end(bucket); ++it) {
-            if (it->first.texture_addr == origAddr) {
-                for (int j = 0; j < SHADER_MAX_TEXTURES; j++) {
-                    if (mRenderingState.mTextures[j] == &*it)
-                        mRenderingState.mTextures[j] = nullptr;
-                }
-                mTextureCache.lru.erase(it->second.lru_location);
-                mTextureCache.free_texture_ids.push_back(it->second.texture_id);
-                mTextureCache.map.erase(it->first);
-                again = true;
-                break;
-            }
-        }
-        if (!again) {
-            break;
-        }
-    }
+    mTextureCache.DeleteExact(origAddr, mRenderingState.mTextures, SHADER_MAX_TEXTURES);
+}
+
+void Interpreter::TextureCacheDeleteRange(const uint8_t* origAddr, size_t sizeBytes) {
+    mTextureCache.DeleteRange(origAddr, sizeBytes, mRenderingState.mTextures,
+                              SHADER_MAX_TEXTURES);
 }
 
 // Pick the per-line byte width for texture decode. Prefer the DRAM stride from
@@ -1195,25 +1157,9 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
     // Use palette_dram_addr (the original DRAM source) instead of palettes[]
     // (which always points to the staging buffer) so the same texture drawn
     // with different palettes gets distinct cache entries.
-    TextureCacheKey key;
-    if (fmt == G_IM_FMT_CI) {
-        if (siz == G_IM_SIZ_4b) {
-            uint8_t palSlot = paletteIndex / 8;
-            key = { origAddr,
-                    { palSlot == 0 ? mRdp->palette_dram_addr[0] : nullptr,
-                      palSlot == 1 ? mRdp->palette_dram_addr[1] : nullptr },
-                    fmt,
-                    siz,
-                    paletteIndex,
-                    origSizeBytes };
-        } else {
-            // CI8 uses both palette halves
-            key = { origAddr,     { mRdp->palette_dram_addr[0], mRdp->palette_dram_addr[1] }, fmt, siz, paletteIndex,
-                    origSizeBytes };
-        }
-    } else {
-        key = { origAddr, {}, fmt, siz, paletteIndex, origSizeBytes };
-    }
+    const TextureCacheKey key =
+        MakeTextureCacheKey(origAddr, fmt, siz, paletteIndex, mRdp->palette_dram_addr[0],
+                            mRdp->palette_dram_addr[1], origSizeBytes);
 
     if (TextureCacheLookup(i, key)) {
         return;
@@ -3315,12 +3261,15 @@ bool gfx_marker_handler_otr(F3DGfx** cmd0) {
 
 bool gfx_invalidate_tex_cache_handler_f3dex2(F3DGfx** cmd) {
     Interpreter* gfx = mInstance.lock().get();
-    const uintptr_t texAddr = (*cmd)->words.w1;
-
-    if (texAddr == 0) {
+    if (gfx == nullptr) {
+        return false;
+    }
+    if ((*cmd)->words.w1 == 0) {
         gfx->TextureCacheClear();
     } else {
-        gfx->TextureCacheDelete((const uint8_t*)texAddr);
+        gfx->mTextureCache.InvalidateCommand((*cmd)->words.w0, (*cmd)->words.w1,
+                                             gfx->mRenderingState.mTextures,
+                                             SHADER_MAX_TEXTURES);
     }
     return false;
 }

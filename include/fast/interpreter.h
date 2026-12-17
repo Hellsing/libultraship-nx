@@ -14,6 +14,7 @@
 
 #include "fast/lus_gbi.h"
 #include "fast/n64_tmem.h"
+#include "fast/texture_cache.h"
 #include "fast/combiner_generation.h"
 #include "fast/types.h"
 #include "fast/ucodehandlers.h"
@@ -85,38 +86,6 @@ struct GfxDimensions {
     float internal_mul;
     uint32_t width, height;
     float aspect_ratio;
-};
-
-struct TextureCacheKey {
-    const uint8_t* texture_addr;
-    const uint8_t* palette_addrs[2];
-    uint8_t fmt, siz;
-    uint8_t palette_index;
-    uint32_t size_bytes;
-
-    bool operator==(const TextureCacheKey&) const noexcept = default;
-
-    struct Hasher {
-        size_t operator()(const TextureCacheKey& key) const noexcept {
-            uintptr_t addr = (uintptr_t)key.texture_addr;
-            return (size_t)(addr ^ (addr >> 5));
-        }
-    };
-};
-
-typedef std::unordered_map<TextureCacheKey, struct TextureCacheValue, TextureCacheKey::Hasher> TextureCacheMap;
-typedef std::pair<const TextureCacheKey, struct TextureCacheValue> TextureCacheNode;
-
-struct TextureCacheValue {
-    uint32_t texture_id;
-    uint8_t cms, cmt;
-    bool linear_filter;
-
-    std::list<struct TextureCacheMapIter>::iterator lru_location;
-};
-
-struct TextureCacheMapIter {
-    TextureCacheMap::iterator it;
 };
 
 struct RGBA {
@@ -275,12 +244,6 @@ typedef enum Attribute {
 
 extern GfxExecStack g_exec_stack;
 
-struct GfxTextureCache {
-    TextureCacheMap map;
-    std::list<TextureCacheMapIter> lru;
-    std::vector<uint32_t> free_texture_ids;
-};
-
 struct ColorCombiner {
     uint64_t shader_id0;
     uint64_t shader_id1;
@@ -364,6 +327,7 @@ class Interpreter {
     std::shared_ptr<Ship::IResource> ResolveResourceCached(const char* path);
     bool TextureCacheLookup(int i, const TextureCacheKey& key);
     void TextureCacheDelete(const uint8_t* origAddr);
+    void TextureCacheDeleteRange(const uint8_t* origAddr, size_t sizeBytes);
     ResolvedTextureSource ResolveTextureSource(int tile) const;
     void MarkTexturesChangedForLoad(int regionIndex, uint8_t legacySlot);
     void ImportTextureRgba16(int tile, bool importReplacement, const ResolvedTextureSource& source);
