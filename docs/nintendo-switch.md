@@ -52,6 +52,13 @@ source ports on Switch, not for one specific game.
    interior-level row sizing authoritative in triangle UV normalization, and
    tracks per-slot source identity so eviction, span shrink and fallback
    changes invalidate previously imported GPU textures.
+   Mutable source buffers can be invalidated by byte range through the existing
+   `OTR_G_INVALTEXCACHE` opcode (`0x34`): its low 24 bits carry an optional
+   range length while `w1` carries the base address, preserving zero-low-bit
+   exact-delete/full-clear compatibility and removing every cached key whose
+   source address lies in `[base, base + length)` without flushing unrelated
+   entries (`gsSPInvalidateTexCacheRange`, host-tested in
+   `tests/run_texture_cache_host_test.py`).
    Fast3D still has no per-pixel coverage buffer: non-blended `CVG_X_ALPHA`
    keeps the legacy 0.19 cutout approximation and the coverage flags are
    recorded rather than rendered. Alpha compare uses the existing float

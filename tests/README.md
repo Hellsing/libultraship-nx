@@ -13,6 +13,7 @@ python -m unittest discover -s tests/tools -v
 python tests/run_render_diagnostics_test.py
 python tests/run_render_semantics_host_test.py
 python tests/run_texture_import_host_test.py
+python tests/run_texture_cache_host_test.py
 ```
 
 * `tests/tools/test_uam_symbol_rename.py` — synthetic nm/readelf fixtures and
@@ -44,6 +45,14 @@ python tests/run_texture_import_host_test.py
   mip pixels, fallback-slot preservation, overwrite priority, bounded-region
   eviction, all supported format layouts, fail-closed empty lookup, and a
   legacy two-slot negative control.
+* `tests/run_texture_cache_host_test.py` - compiles the extracted
+  `include/fast/texture_cache.h` core and real RGBA16 decoder helpers under
+  ASan+UBSan with synthetic mutable buffers. It reproduces stale same-address
+  texture reuse across chunked (`G_LOADBLOCK`) and subregion (`G_LOADTILE`)
+  cache keys, proves range invalidation evicts every key in
+  `[base, base + length)` while preserving adjacent entries, verifies repeated
+  A -> B -> A transitions, and covers backward compatibility for exact delete,
+  full clear, and fail-closed invalid ranges.
 * `tests/run_render_semantics_host_test.py` - processes the real SDK shader
   templates with the real Prism processor and the real
   `GenerateColorCombiner`/`gfx_cc_get_features` implementation. It checks
