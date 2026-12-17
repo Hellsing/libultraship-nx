@@ -188,19 +188,27 @@ struct GfxTextureCache {
         return removed;
     }
 
-    // Decode OTR_G_INVALTEXCACHE. w0 low 24 bits are the optional byte range
-    // length (0 = exact address delete or full clear); w1 is the source address
-    // (0 = clear all). Returns the number of entries removed (or total entries
-    // cleared).
+    // Decode OTR_G_INVALTEXCACHE. The opcode stayed in the upper byte, so the
+    // existing gSPInvalidateTexCache encoding (zero low bits) keeps its exact
+    // address delete / full clear meaning. A non-zero 24-bit length selects a
+    // byte-range delete for mutable source buffers whose cache keys sit at
+    // base + offset (G_LOADTILE / chunked G_LOADBLOCK). Returns the number of
+    // entries removed (or total entries cleared).
     size_t InvalidateCommand(uintptr_t w0, uintptr_t w1, TextureCacheNode** textures,
                              size_t texture_count) {
-        (void)w0;
+        const uint32_t range_length = static_cast<uint32_t>(w0 & 0xFFFFFFu);
         if (w1 == 0) {
+            if (range_length != 0) {
+                return 0; // invalid: a range needs a base address
+            }
             const size_t cleared = map.size();
             Clear(textures, texture_count);
             return cleared;
         }
-        return DeleteExact((const uint8_t*)w1, textures, texture_count);
+        if (range_length == 0) {
+            return DeleteExact((const uint8_t*)w1, textures, texture_count);
+        }
+        return DeleteRange((const uint8_t*)w1, range_length, textures, texture_count);
     }
 };
 

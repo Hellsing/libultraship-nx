@@ -3264,10 +3264,15 @@ bool gfx_invalidate_tex_cache_handler_f3dex2(F3DGfx** cmd) {
     if (gfx == nullptr) {
         return false;
     }
-    if ((*cmd)->words.w1 == 0) {
+    const uintptr_t texAddr = (*cmd)->words.w1;
+    const uint32_t rangeLength = static_cast<uint32_t>((*cmd)->words.w0 & 0xFFFFFFu);
+    if (texAddr == 0) {
+        if (rangeLength != 0) {
+            return false; // invalid range without a base address; fail closed
+        }
         gfx->TextureCacheClear();
     } else {
-        gfx->mTextureCache.InvalidateCommand((*cmd)->words.w0, (*cmd)->words.w1,
+        gfx->mTextureCache.InvalidateCommand((*cmd)->words.w0, texAddr,
                                              gfx->mRenderingState.mTextures,
                                              SHADER_MAX_TEXTURES);
     }

@@ -2758,8 +2758,21 @@ typedef union Gfx {
         _g->words.w1 = addr;                            \
     })
 
+#define __gSPInvalidateTexCacheRange(pkt, addr, length)                              \
+    _DW({                                                                            \
+        Gfx* _g = (Gfx*)(pkt);                                                       \
+                                                                                     \
+        _g->words.w0 = _SHIFTL(G_INVALTEXCACHE, 24, 8) |                             \
+                       _SHIFTL((uint32_t)(length) & 0x00FFFFFFu, 0, 24);              \
+        _g->words.w1 = (uintptr_t)(addr);                                            \
+    })
+
 #define gsSPInvalidateTexCache() \
     { _SHIFTL(G_INVALTEXCACHE, 24, 8), 0 }
+
+// Byte-range invalidation (1..0xFFFFFF bytes) for mutable source buffers.
+#define gsSPInvalidateTexCacheRange(addr, length)                                                     \
+    { _SHIFTL(G_INVALTEXCACHE, 24, 8) | _SHIFTL((uint32_t)(length) & 0x00FFFFFFu, 0, 24), (addr) }
 
 #define gSPRegisterBlendedTex(pkt, timg, mask, replc)    \
     {                                                    \
