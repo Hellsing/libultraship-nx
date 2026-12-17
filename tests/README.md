@@ -12,6 +12,7 @@ elsewhere):
 python -m unittest discover -s tests/tools -v
 python tests/run_render_diagnostics_test.py
 python tests/run_render_semantics_host_test.py
+python tests/run_texture_import_host_test.py
 ```
 
 * `tests/tools/test_uam_symbol_rename.py` — synthetic nm/readelf fixtures and
@@ -35,6 +36,14 @@ python tests/run_render_semantics_host_test.py
   consumer) and with the option disabled (all hooks compile out, the
   registration API links as inert no-ops, and no diagnostic strings are
   emitted).
+* `tests/run_texture_import_host_test.py` - compiles
+  `include/fast/n64_tmem.h` under ASan+UBSan and checks the synthetic TMEM
+  fixture (a 0xAB8-byte RGBA16 mip chain at TMEM 0, 16x32 I8 at 0x180 and 8x16
+  I8 at 0x1C0, render tiles at TMEM words 0/0x100/0x140/0x150/0x154/0x156).
+  It asserts per-region resolution/offset/layout, RGBA16 stride and decoded
+  mip pixels, fallback-slot preservation, overwrite priority, bounded-region
+  eviction, all supported format layouts, fail-closed empty lookup, and a
+  legacy two-slot negative control.
 * `tests/run_render_semantics_host_test.py` - processes the real SDK shader
   templates with the real Prism processor and the real
   `GenerateColorCombiner`/`gfx_cc_get_features` implementation. It checks

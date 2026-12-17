@@ -86,6 +86,21 @@ class SdkContractTests(unittest.TestCase):
             case_start = text.index("case SHADER_COMBINED_ALPHA:")
             self.assertIn(component, text[case_start:case_start + 400], rel)
 
+    def test_tmem_texture_region_contract(self):
+        tmem = read("include/fast/n64_tmem.h")
+        for needle in ("n64_tmem_record_load", "n64_tmem_find_covering", "n64_tmem_resolve_tile",
+                       "N64TmemLevelLayout", "level_offset_bytes", "n64_plan_rgba16_import",
+                       "n64_decode_rgba16_texels", "n64_tmem_level_layout", "generation",
+                       "base_word", "span_bytes"):
+            self.assertIn(needle, tmem)
+        self.assertNotIn("result.payload_region_index = static_cast<int>(legacy_slot);", tmem)
+        interp = read("src/fast/interpreter.cpp")
+        for needle in ("ResolveTextureSource(tile)", "source.fallback_line_size_bytes",
+                       "n64_tmem_record_load(mRdp->tmem_regions", "if (!source.found)",
+                       "ImportTextureRgba16(tile, importReplacement, source)"):
+            self.assertIn(needle, interp)
+        self.assertNotIn("mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index]", interp)
+
     def test_templates_use_captured_alpha_for_dynamic_threshold(self):
         expected = {
             "src/fast/shaders/deko3d/default.shader.glsl":
