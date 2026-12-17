@@ -21,7 +21,8 @@ enum {
     SHADER_TEXEL1A,
     SHADER_1,
     SHADER_COMBINED,
-    SHADER_NOISE
+    SHADER_NOISE,
+    SHADER_COMBINED_ALPHA
 };
 
 enum class ShaderOpts {

@@ -38,6 +38,10 @@ source ports on Switch, not for one specific game.
    `G_AC_DITHER` uses random-threshold fragment rejection and the OpenGL
    backend uploads frame/noise uniforms per draw; and `G_AC_*` comparison is
    separate from `CVG_X_ALPHA`, `ALPHA_CVG_SEL`, `AA_EN` and GPU blending.
+   Combiner RGB generation resolves over-loaded mux values by slot (for
+   example C-slot 7 is `COMBINED_ALPHA`, not A-slot `NOISE`), supports
+   `SHADE_ALPHA` inputs in combiner generation and VBO packing, and forces
+   alpha computation when `COMBINED_ALPHA` consumes cycle-0 alpha.
    Fast3D still has no per-pixel coverage buffer: non-blended `CVG_X_ALPHA`
    keeps the legacy 0.19 cutout approximation and the coverage flags are
    recorded rather than rendered. Alpha compare uses the existing float

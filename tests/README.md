@@ -24,10 +24,11 @@ python tests/run_render_semantics_host_test.py
   CRLF-normalized to LF additions, and never resets a dirty checkout.
 * `tests/tools/test_sdk_contracts.py` - source contracts for Fast3D RDP state
   semantics (alpha compare enum, coverage flags, legacy texture-edge
-  approximation), all four shader templates (captured cycle-0 alpha compare,
-  random-threshold dither, OpenGL per-draw uniforms), diagnostics default-off
-  and inert OFF API, PUBLIC option propagation, and no game-specific
-  identifiers in the SDK.
+  approximation), shader-expression backend handling of
+  `SHADER_COMBINED_ALPHA` and interpreter `SHADE_ALPHA` input packing, all four
+  shader templates (captured cycle-0 alpha compare, random-threshold dither,
+  OpenGL per-draw uniforms), diagnostics default-off and inert OFF API, PUBLIC
+  option propagation, and no game-specific identifiers in the SDK.
 * `tests/run_render_diagnostics_test.py` - builds the diagnostics unit test
   twice under ASan+UBSan: with `LUS_ENABLE_RENDER_DIAGNOSTICS=1` (stage/trace
   delivery, channel toggles, 4096-event bounds, thread safety, no-callback
@@ -41,9 +42,13 @@ python tests/run_render_semantics_host_test.py
   first-cycle alpha preservation for two-cycle alpha compare, captured
   wrapped/clamped cycle-0 alpha and final-cycle output preservation in all four
   templates, random-threshold dither rejection, OpenGL frame/noise uniform
-  refresh contract, and template feature selection. It also runs the legacy
-  negative control against the checked-in pre-fix deko3d template fixture
-  (`tests/fixtures/legacy_fast3d_shaders/`, copied from upstream commit
+  refresh contract, and template feature selection. Combiner regressions cover
+  the two world-cell `SHADE_ALPHA` combiners, slot-aware disambiguation of
+  over-loaded mux value 7 (`COMBINED_ALPHA` in C, `NOISE` in A, `K4` in B,
+  zero in D), `COMBINED_ALPHA` forcing the alpha texel path, other overloaded
+  slots (`SCALE`/`K5`/`ONE`), and a full seven-input mapping. It also runs the
+  legacy negative control against the checked-in pre-fix deko3d template
+  fixture (`tests/fixtures/legacy_fast3d_shaders/`, copied from upstream commit
   `90af8e5d52e0999048d5a24256c2d242e5a3a4bc`).
 
 Scope limitation: template processing in `render_semantics_host_test.cpp` uses

@@ -67,6 +67,11 @@ static const char* p_shader_item_to_str(uint32_t item, bool with_alpha, bool onl
                                    : (with_alpha ? "texVal0" : "texVal0.xyz");
             case SHADER_COMBINED:
                 return with_alpha ? "texel" : "texel.xyz";
+            case SHADER_COMBINED_ALPHA:
+                return hint_single_element
+                           ? "texel.w"
+                           : (with_alpha ? "float4(texel.w, texel.w, texel.w, texel.w)"
+                                         : "float3(texel.w, texel.w, texel.w)");
             case SHADER_NOISE:
                 return with_alpha ? "float4(" RAND_NOISE ", " RAND_NOISE ", " RAND_NOISE ", " RAND_NOISE ")"
                                   : "float3(" RAND_NOISE ", " RAND_NOISE ", " RAND_NOISE ")";
@@ -94,6 +99,8 @@ static const char* p_shader_item_to_str(uint32_t item, bool with_alpha, bool onl
             case SHADER_TEXEL1:
                 return first_cycle ? "texVal1.w" : "texVal0.w";
             case SHADER_COMBINED:
+                return "texel.w";
+            case SHADER_COMBINED_ALPHA:
                 return "texel.w";
             case SHADER_NOISE:
                 return RAND_NOISE;

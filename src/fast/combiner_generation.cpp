@@ -5,10 +5,19 @@
 
 namespace Fast {
 
+namespace {
+// Internal slot-resolved mux value for C-slot G_CCMUX_COMBINED_ALPHA. The
+// public macro shares value 7 with G_CCMUX_NOISE: A-slot 7 is NOISE, B-slot 7
+// is K4 (G_CCMUX_CONVERT_K4), D-slot 7 is zero, and only C-slot 7 is
+// COMBINED_ALPHA.
+constexpr uint8_t CCMUX_COMBINED_ALPHA_SLOT = 24;
+} // namespace
+
 ColorCombinerGeneration GenerateColorCombiner(const ColorCombinerKey& key) {
     ColorCombinerGeneration result = {};
 
     const bool is2Cyc = (key.options & SHADER_OPT(_2CYC)) != 0;
+    bool requiresAlpha = false;
 
     uint8_t c[2][2][4];
     uint64_t shaderId0 = 0;
@@ -109,6 +118,8 @@ ColorCombinerGeneration GenerateColorCombiner(const ColorCombinerKey& key) {
                     c[i][0][j] = G_CCMUX_KEY_SCALE;
                 } else if (j == 2 && c[i][0][j] == G_CCMUX_K5) {
                     c[i][0][j] = G_CCMUX_CONVERT_K5;
+                } else if (j == 2 && c[i][0][j] == G_CCMUX_COMBINED_ALPHA) {
+                    c[i][0][j] = CCMUX_COMBINED_ALPHA_SLOT;
                 }
                 uint32_t val = 0;
                 switch (c[i][0][j]) {
@@ -151,6 +162,16 @@ ColorCombinerGeneration GenerateColorCombiner(const ColorCombinerKey& key) {
                             usedTextures[0] = true;
                         }
                         break;
+                    case CCMUX_COMBINED_ALPHA_SLOT:
+                        if (i == 0) {
+                            // The RDP has no prior cycle output here; combined
+                            // alpha starts at zero.
+                            val = SHADER_0;
+                        } else {
+                            val = SHADER_COMBINED_ALPHA;
+                            requiresAlpha = true;
+                        }
+                        break;
                     case G_CCMUX_NOISE:
                         val = SHADER_NOISE;
                         break;
@@ -158,6 +179,7 @@ ColorCombinerGeneration GenerateColorCombiner(const ColorCombinerKey& key) {
                     case G_CCMUX_PRIMITIVE_ALPHA:
                     case G_CCMUX_PRIM_LOD_FRAC:
                     case G_CCMUX_SHADE:
+                    case G_CCMUX_SHADE_ALPHA:
                     case G_CCMUX_ENVIRONMENT:
                     case G_CCMUX_ENV_ALPHA:
                     case G_CCMUX_LOD_FRACTION:
@@ -166,6 +188,11 @@ ColorCombinerGeneration GenerateColorCombiner(const ColorCombinerKey& key) {
                     case G_CCMUX_CONVERT_K4:
                     case G_CCMUX_CONVERT_K5:
                         if (inputNumber[c[i][0][j]] == 0) {
+                            if (nextInputNumber > SHADER_INPUT_7) {
+                                fprintf(stderr, "Too many combiner inputs (ccmux: %d)\n", c[i][0][j]);
+                                val = SHADER_0;
+                                break;
+                            }
                             shaderInputMapping[0][nextInputNumber - 1] = c[i][0][j];
                             inputNumber[c[i][0][j]] = nextInputNumber++;
                         }
@@ -228,6 +255,11 @@ ColorCombinerGeneration GenerateColorCombiner(const ColorCombinerKey& key) {
                     case G_ACMUX_SHADE:
                     case G_ACMUX_ENVIRONMENT:
                         if (inputNumber[c[i][1][j]] == 0) {
+                            if (nextInputNumber > SHADER_INPUT_7) {
+                                fprintf(stderr, "Too many combiner inputs (acmux: %d)\n", c[i][1][j]);
+                                val = SHADER_0;
+                                break;
+                            }
                             shaderInputMapping[1][nextInputNumber - 1] = c[i][1][j];
                             inputNumber[c[i][1][j]] = nextInputNumber++;
                         }
@@ -237,6 +269,12 @@ ColorCombinerGeneration GenerateColorCombiner(const ColorCombinerKey& key) {
                 shaderId0 |= (uint64_t)val << (i * 32 + 16 + j * 4);
             }
         }
+    }
+    if (requiresAlpha) {
+        // COMBINED_ALPHA consumes cycle-0 combined alpha in RGB, so the shader
+        // must compute and preserve alpha even when the render state did not
+        // otherwise request alpha computation.
+        shaderId1 |= SHADER_OPT(ALPHA);
     }
     result.shader_id0 = shaderId0;
     result.shader_id1 = shaderId1;

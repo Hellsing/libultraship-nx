@@ -149,6 +149,11 @@ static const char* shader_item_to_str(uint32_t item, bool with_alpha, bool only_
                                    : (with_alpha ? "texVal0" : "texVal0.rgb");
             case SHADER_COMBINED:
                 return with_alpha ? "texel" : "texel.rgb";
+            case SHADER_COMBINED_ALPHA:
+                return hint_single_element
+                           ? "texel.a"
+                           : (with_alpha ? "vec4(texel.a, texel.a, texel.a, texel.a)"
+                                         : "vec3(texel.a, texel.a, texel.a)");
             case SHADER_NOISE:
                 return with_alpha ? "vec4(" RAND_NOISE ", " RAND_NOISE ", " RAND_NOISE ", " RAND_NOISE ")"
                                   : "vec3(" RAND_NOISE ", " RAND_NOISE ", " RAND_NOISE ")";
@@ -176,6 +181,8 @@ static const char* shader_item_to_str(uint32_t item, bool with_alpha, bool only_
             case SHADER_TEXEL1:
                 return first_cycle ? "texVal1.a" : "texVal0.a";
             case SHADER_COMBINED:
+                return "texel.a";
+            case SHADER_COMBINED_ALPHA:
                 return "texel.a";
             case SHADER_NOISE:
                 return RAND_NOISE;

@@ -569,8 +569,8 @@ void TestWorldCellCombinerInputs(const std::string& shader_root) {
               "cycle1 input slot 2 packs PRIMITIVE");
         check(gen.shader_input_mapping[0][2] == G_CCMUX_SHADE, "cycle1 input slot 3 packs SHADE");
         if (variant == 0) {
-            check(CombinerNibble(gen.shader_id0, 0, 1, 3) == SHADER_INPUT_1,
-                  "cycle0 alpha D is PRIMITIVE input");
+            check(CombinerNibble(gen.shader_id0, 0, 1, 3) == SHADER_0,
+                  "unused cycle0 alpha is cleared for 0x10 combiner");
             check(CombinerNibble(gen.shader_id0, 1, 1, 3) == SHADER_INPUT_1,
                   "cycle1 alpha D is PRIMITIVE input");
             check(gen.shader_input_mapping[1][0] == G_ACMUX_PRIMITIVE,
@@ -781,7 +781,7 @@ void TestCombinerMaxInputCapacity() {
     const uint64_t mode = CombineMode(
         ColorComb(G_CCMUX_PRIMITIVE, G_CCMUX_CENTER, G_CCMUX_SHADE_ALPHA, G_CCMUX_SHADE),
         AlphaComb(0, 0, 0, G_ACMUX_SHADE),
-        ColorComb(G_CCMUX_ENVIRONMENT, G_CCMUX_K4, G_CCMUX_LOD_FRACTION, G_CCMUX_PRIMITIVE),
+        ColorComb(G_CCMUX_ENVIRONMENT, G_CCMUX_K4, G_CCMUX_LOD_FRACTION, G_CCMUX_COMBINED),
         AlphaComb(0, 0, 0, G_ACMUX_SHADE));
     ColorCombinerKey key{ mode, SHADER_OPT(_2CYC) | SHADER_OPT(ALPHA), 0 };
     std::string err;
@@ -794,7 +794,7 @@ void TestCombinerMaxInputCapacity() {
     Check(err.find("Unsupported ccmux") == std::string::npos,
           "7-input combiner has no unsupported ccmux warning");
     const uint32_t expected_cycle0[4] = { SHADER_INPUT_1, SHADER_INPUT_2, SHADER_INPUT_3, SHADER_INPUT_4 };
-    const uint32_t expected_cycle1[4] = { SHADER_INPUT_5, SHADER_INPUT_6, SHADER_INPUT_7, SHADER_INPUT_1 };
+    const uint32_t expected_cycle1[4] = { SHADER_INPUT_5, SHADER_INPUT_6, SHADER_INPUT_7, SHADER_COMBINED };
     const uint8_t expected_mapping[7] = {
         G_CCMUX_PRIMITIVE, G_CCMUX_KEY_CENTER, G_CCMUX_SHADE_ALPHA, G_CCMUX_SHADE,
         G_CCMUX_ENVIRONMENT, G_CCMUX_CONVERT_K4, G_CCMUX_LOD_FRACTION,

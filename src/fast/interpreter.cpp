@@ -1997,10 +1997,11 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             mBufVbo[mBufVboLen++] = mRdp->grayscale_color.a / 255.0f; // lerp interpolation factor (not alpha)
         }
 
+        const bool alpha_compute = (comb->shader_id1 & SHADER_OPT(ALPHA)) != 0;
         for (int j = 0; j < numInputs; j++) {
             RGBA* color;
             RGBA tmp;
-            for (int k = 0; k < 1 + (flags.alpha_compute ? 1 : 0); k++) {
+            for (int k = 0; k < 1 + (alpha_compute ? 1 : 0); k++) {
                 switch (comb->shader_input_mapping[k][j]) {
                         // Note: CCMUX constants and ACMUX constants used here have same value, which is why this works
                         // (except LOD fraction).
@@ -2010,6 +2011,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                     case G_CCMUX_SHADE:
                         color = &v_arr[i]->color;
                         break;
+                    case G_CCMUX_SHADE_ALPHA: {
+                        // SHADE_ALPHA is a colour-combiner input that replicates
+                        // the shade alpha channel into RGB.
+                        tmp.r = tmp.g = tmp.b = v_arr[i]->color.a;
+                        tmp.a = v_arr[i]->color.a;
+                        color = &tmp;
+                        break;
+                    }
                     case G_CCMUX_ENVIRONMENT:
                         color = &mRdp->env_color;
                         break;
