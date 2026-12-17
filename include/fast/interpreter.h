@@ -13,6 +13,7 @@
 #include <memory>
 
 #include "fast/lus_gbi.h"
+#include "fast/n64_tmem.h"
 #include "fast/combiner_generation.h"
 #include "fast/types.h"
 #include "fast/ucodehandlers.h"
@@ -136,6 +137,32 @@ struct RawTexMetadata {
     Fast::TextureType type;
 };
 
+struct LoadedTexture {
+    const uint8_t* addr = nullptr;
+    uint32_t orig_size_bytes = 0;
+    uint32_t size_bytes = 0;
+    uint32_t full_image_line_size_bytes = 0;
+    uint32_t line_size_bytes = 0;
+    uint32_t tex_flags = 0;
+    struct RawTexMetadata raw_tex_metadata;
+    bool masked = false;
+    bool blended = false;
+};
+
+// A texture source resolved once per tile before any format import runs.
+// `lookup_texture` is used for cache keys and framebuffer-mirror checks;
+// `texture` is the payload the format import helpers decode.
+struct ResolvedTextureSource {
+    bool found = false;
+    uint8_t resolution = 0; // 0=covering/exact, 1=same-slot fallback, 2=other-slot fallback
+    int region_index = -1;
+    bool interior_level = false;
+    uint32_t level_offset_bytes = 0;
+    uint32_t fallback_line_size_bytes = 0;
+    LoadedTexture lookup_texture{};
+    LoadedTexture texture{};
+};
+
 #define MAX_LIGHTS 32
 #define MAX_VERTICES 64
 
@@ -182,17 +209,11 @@ struct RDP {
         uint32_t tex_flags;
         struct RawTexMetadata raw_tex_metadata;
     } texture_to_load;
-    struct {
-        const uint8_t* addr;
-        uint32_t orig_size_bytes;
-        uint32_t size_bytes;
-        uint32_t full_image_line_size_bytes;
-        uint32_t line_size_bytes;
-        uint32_t tex_flags;
-        struct RawTexMetadata raw_tex_metadata;
-        bool masked;
-        bool blended;
-    } loaded_texture[2];
+    struct LoadedTexture loaded_texture[2];
+    // Bounded per-TMEM-region payloads parallel to tmem_regions entries.
+    LoadedTexture loaded_regions[N64_TMEM_MAX_LOADED_REGIONS];
+    N64TmemRegionTable tmem_regions;
+    uint32_t tmem_no_source_warn_mask = 0;
     struct {
         uint8_t fmt;
         uint8_t siz;
@@ -331,19 +352,21 @@ class Interpreter {
     std::shared_ptr<Ship::IResource> ResolveResourceCached(const char* path);
     bool TextureCacheLookup(int i, const TextureCacheKey& key);
     void TextureCacheDelete(const uint8_t* origAddr);
-    void ImportTextureRgba16(int tile, bool importReplacement);
-    void ImportTextureRgba32(int tile, bool importReplacement);
-    void ImportTextureIA4(int tile, bool importReplacement);
-    void ImportTextureIA8(int tile, bool importReplacement);
-    void ImportTextureIA16(int tile, bool importReplacement);
-    void ImportTextureI4(int tile, bool importReplacement);
-    void ImportTextureI8(int tile, bool importReplacement);
-    void ImportTextureCi4(int tile, bool importReplacement);
-    void ImportTextureCi8(int tile, bool importReplacement);
-    void ImportTextureRaw(int tile, bool importReplacement);
-    void ImportTextureImg(int tile, bool importReplacement);
-    void ImportTexture(int i, int tile, bool importReplacement);
-    void ImportTextureMask(int i, int tile);
+    ResolvedTextureSource ResolveTextureSource(int tile) const;
+    void MarkTexturesChangedForLoad(int regionIndex, uint8_t legacySlot);
+    void ImportTextureRgba16(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureRgba32(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureIA4(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureIA8(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureIA16(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureI4(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureI8(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureCi4(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureCi8(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureRaw(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTextureImg(int tile, bool importReplacement, const ResolvedTextureSource& source);
+    void ImportTexture(int i, int tile, bool importReplacement, const ResolvedTextureSource* resolved = nullptr);
+    void ImportTextureMask(int i, int tile, const ResolvedTextureSource& source);
     void CalculateNormalDir(const F3DLight_t*, float coeffs[3]);
     // Opt-in memoization of OTR texture-path resolution, keyed by display-list
     // pointer and dropped with the texture cache. Safe for ports whose display
