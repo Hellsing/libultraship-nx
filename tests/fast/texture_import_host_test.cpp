@@ -63,6 +63,9 @@ N64TmemTileConfig MakeTile(uint16_t tmem, uint8_t fmt, uint8_t siz, uint8_t mask
 struct Fixture {
     N64TmemRegionTable table{};
     std::array<Payload, N64_TMEM_MAX_LOADED_REGIONS> payloads{};
+    int water_index = -1;
+    int sparkle_index = -1;
+    int chain_index = -1;
 
     int RecordLoad(uint16_t base_word, uint32_t span_bytes, uint8_t legacy_slot, const Payload& payload) {
         const int index = n64_tmem_record_load(table, base_word, span_bytes, legacy_slot);
@@ -188,16 +191,16 @@ void SetupWorldCellFixture(Fixture& fixture) {
     n64_tmem_reset(fixture.table);
     fixture.payloads.fill({});
     // Prologue: 16x32 I8 load at TMEM 0x180, 8x16 I8 load at TMEM 0x1C0.
-    fixture.RecordLoad(0x0180, 16 * 32, 1, Payload{ 512, 16, 16 });
-    fixture.RecordLoad(0x01C0, 8 * 16, 1, Payload{ 128, 8, 8 });
+    fixture.water_index = fixture.RecordLoad(0x0180, 16 * 32, 1, Payload{ 512, 16, 16 });
+    fixture.sparkle_index = fixture.RecordLoad(0x01C0, 8 * 16, 1, Payload{ 128, 8, 8 });
     // Cell texture chain: RGBA16 LoadBlock lrs=1372 at TMEM 0.
-    fixture.RecordLoad(0x0000, LoadBlockRgba16Span(1372), 0, Payload{ 2746, 2746, 2746 });
+    fixture.chain_index = fixture.RecordLoad(0x0000, LoadBlockRgba16Span(1372), 0, Payload{ 2746, 2746, 2746 });
 }
 
 void TestWorldCellMipChainResolution() {
     Fixture fixture{};
     SetupWorldCellFixture(fixture);
-    const int expected_chain = 0;
+    const int expected_chain = fixture.chain_index;
 
     for (size_t i = 0; i < kChainLevels.size(); ++i) {
         const auto& level = kChainLevels[i];
@@ -240,6 +243,8 @@ void TestWorldCellMipChainResolution() {
         Check(fixture.table.regions[sparkle.region_index].span_bytes == 128, "sparkle region span is 128 bytes");
     }
     Check(water.region_index != sparkle.region_index, "prologue regions coexist");
+    Check(water.region_index == fixture.water_index && sparkle.region_index == fixture.sparkle_index,
+          "prologue tiles resolve their own regions");
     Check(water.region_index != expected_chain && sparkle.region_index != expected_chain,
           "prologue regions do not replace the chain region");
 }

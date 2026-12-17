@@ -28,8 +28,9 @@ source ports on Switch, not for one specific game.
    pipeline, covering uppercase/GNU unique/weak symbols and COMDAT `.group`
    signatures while preserving the public `uam::` API.
 2. **Fast3D render corrections** (`include/fast/n64_rdp.h`,
-   `include/fast/combiner_generation.h`, interpreter, backends and four shader
-   templates): 15-bit prim-depth normalization by 32768 with state-change
+   `include/fast/n64_tmem.h`, `include/fast/combiner_generation.h`,
+   interpreter, backends and four shader templates): 15-bit prim-depth
+   normalization by 32768 with state-change
    flushes, independent alpha compute vs GPU blending, dynamic
    `blend_color.a` alpha threshold across deko3d/OpenGL/DX11/Metal, widened
    shader-id encoding, and RDP alpha semantics. Two-cycle combiners retain
@@ -42,6 +43,11 @@ source ports on Switch, not for one specific game.
    example C-slot 7 is `COMBINED_ALPHA`, not A-slot `NOISE`), supports
    `SHADE_ALPHA` inputs in combiner generation and VBO packing, and forces
    alpha computation when `COMBINED_ALPHA` consumes cycle-0 alpha.
+   Texture import tracks a bounded table of loaded TMEM regions
+   (base word, byte span, load generation), resolves each tile against the
+   covering load, maps interior linear-block mip levels by TMEM byte offset
+   with mask-derived dimensions/stride, preserves legacy same/other-slot
+   fallback payloads, and clamps level reads to the loaded span.
    Fast3D still has no per-pixel coverage buffer: non-blended `CVG_X_ALPHA`
    keeps the legacy 0.19 cutout approximation and the coverage flags are
    recorded rather than rendered. Alpha compare uses the existing float

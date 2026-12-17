@@ -388,18 +388,45 @@ ResolvedTextureSource Interpreter::ResolveTextureSource(int tile) const {
     source.interior_level = resolution.interior_level;
     source.level_offset_bytes = resolution.level_offset_bytes;
     source.fallback_line_size_bytes = config.line_size_bytes;
-    if (resolution.lookup_region_index >= 0 && resolution.lookup_region_index < N64_TMEM_MAX_LOADED_REGIONS) {
-        source.lookup_texture = mRdp->loaded_regions[resolution.lookup_region_index];
-    }
     if (resolution.payload_region_index >= 0 && resolution.payload_region_index < N64_TMEM_MAX_LOADED_REGIONS) {
-        source.texture = mRdp->loaded_regions[resolution.payload_region_index];
+        LoadedTexture view = mRdp->loaded_regions[resolution.payload_region_index];
+        if (resolution.interior_level) {
+            const RawTexMetadata& metadata = view.raw_tex_metadata;
+            if (metadata.h_byte_scale == 1.0f && metadata.v_pixel_scale == 1.0f) {
+                if (view.addr != nullptr) {
+                    view.addr += resolution.level_offset_bytes;
+                }
+                view.line_size_bytes = resolution.layout.row_bytes;
+                view.full_image_line_size_bytes = resolution.layout.row_bytes;
+                view.size_bytes = resolution.layout.level_bytes;
+                view.orig_size_bytes = resolution.layout.level_bytes;
+                source.fallback_line_size_bytes = resolution.layout.row_bytes;
+            } else {
+                // HD-scaled payloads do not map linearly from raw TMEM byte offsets.
+                source.interior_level = false;
+                source.level_offset_bytes = 0;
+            }
+        }
+        source.texture = view;
+        source.lookup_texture = view;
     }
     return source;
 }
 
 void Interpreter::MarkTexturesChangedForLoad(int regionIndex, uint8_t legacySlot) {
-    (void)regionIndex;
     mRdp->textures_changed[legacySlot & 1] = true;
+    if (regionIndex < 0) {
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        uint32_t tile = mRdp->first_tile_index + i;
+        if (i == 1 && mRdp->first_tile_index >= 2) {
+            tile = mRdp->first_tile_index;
+        }
+        if (n64_tmem_find_covering(mRdp->tmem_regions, mRdp->texture_tile[tile].tmem) == regionIndex) {
+            mRdp->textures_changed[i] = true;
+        }
+    }
 }
 
 void Interpreter::ImportTextureRgba16(int tile, bool importReplacement, const ResolvedTextureSource& source) {
@@ -975,11 +1002,13 @@ void Interpreter::ImportTextureRaw(int tile, bool importReplacement, const Resol
                              tile, (unsigned)width, (unsigned)height, numLoadedBytes,
                              numOriginallyLoadedBytes, (const void*)addr);
 
-    uint32_t resultOrigLineSize = source.interior_level ? source.fallback_line_size_bytes
-                                                : mRdp->texture_tile[tile].line_size_bytes;
+    uint32_t resultOrigLineSize =
+        source.interior_level ? source.fallback_line_size_bytes : mRdp->texture_tile[tile].line_size_bytes;
     switch (mRdp->texture_tile[tile].siz) {
         case G_IM_SIZ_32b:
-            resultOrigLineSize *= 2;
+            if (!source.interior_level) {
+                resultOrigLineSize *= 2;
+            }
             break;
     }
     uint32_t resultOrigHeight = numOriginallyLoadedBytes / resultOrigLineSize;
@@ -1047,12 +1076,18 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
     const ResolvedTextureSource source = resolved != nullptr ? *resolved : ResolveTextureSource(tile);
 
     if (!source.found) {
-        SPDLOG_WARN("ImportTexture: null texture address for tile {} (both TMEM slots empty)", tile);
+        const uint32_t warnBit = 1u << (tile & 31);
+        if ((mRdp->tmem_no_source_warn_mask & warnBit) == 0) {
+            mRdp->tmem_no_source_warn_mask |= warnBit;
+            SPDLOG_WARN("ImportTexture: no TMEM load region covers tile {} (tmem word 0x{:x}, fmt {}, siz {}); "
+                        "skipping",
+                        tile, (unsigned)mRdp->texture_tile[tile].tmem, (unsigned)fmt, (unsigned)siz);
+        }
         return;
     }
     if (source.resolution == 2) {
-        SPDLOG_WARN("ImportTexture: tile {} TMEM slot {} empty, falling back to slot {}", tile, tmemIndex,
-                    tmemIndex ^ 1u);
+        SPDLOG_WARN("ImportTexture: tile {} TMEM word 0x{:x} has no covering load, falling back to region {}",
+                    tile, (unsigned)mRdp->texture_tile[tile].tmem, source.region_index);
     }
 
     uint32_t texFlags = source.lookup_texture.tex_flags;
@@ -2878,6 +2913,8 @@ void Interpreter::GfxDpImageRectangle(int32_t tile, int32_t w, int32_t h, int32_
     if (regionIndex >= 0 && regionIndex < N64_TMEM_MAX_LOADED_REGIONS) {
         mRdp->loaded_regions[regionIndex] = loadtex;
     }
+    mRdp->tmem_no_source_warn_mask = 0;
+    MarkTexturesChangedForLoad(regionIndex, legacySlot);
 
     uint8_t saved_tile = mRdp->first_tile_index;
     if (saved_tile != tile) {

@@ -67,58 +67,209 @@ inline void n64_tmem_reset(N64TmemRegionTable& table) {
     table.next_generation = 1;
 }
 
-// Legacy refactor baseline: only the legacy tmem != 0 slot is tracked.
-// base_word/span_bytes are recorded but do not participate in resolution yet.
+// Record a LoadBlock/LoadTile destination as a bounded TMEM region.
+// A reload at the same TMEM base reuses its entry; otherwise a free entry is
+// used, or the oldest generation is evicted when the table is full.
 inline int n64_tmem_record_load(N64TmemRegionTable& table, uint16_t base_word, uint32_t span_bytes,
                                 uint8_t legacy_slot) {
-    const int slot = legacy_slot & 1;
+    int slot = -1;
+    for (int i = 0; i < N64_TMEM_MAX_LOADED_REGIONS; ++i) {
+        if (table.regions[i].valid && table.regions[i].base_word == base_word) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        for (int i = 0; i < N64_TMEM_MAX_LOADED_REGIONS; ++i) {
+            if (!table.regions[i].valid) {
+                slot = i;
+                break;
+            }
+        }
+    }
+    if (slot < 0) {
+        uint32_t oldest_generation = 0xFFFFFFFFu;
+        for (int i = 0; i < N64_TMEM_MAX_LOADED_REGIONS; ++i) {
+            if (table.regions[i].generation < oldest_generation) {
+                oldest_generation = table.regions[i].generation;
+                slot = i;
+            }
+        }
+    }
     N64TmemRegion& region = table.regions[slot];
     region.valid = true;
     region.base_word = base_word;
     region.span_bytes = span_bytes;
     region.generation = table.next_generation++;
-    region.legacy_slot = static_cast<uint8_t>(slot);
+    region.legacy_slot = legacy_slot & 1u;
     return slot;
 }
 
+// Newest load whose TMEM byte range covers the tile's base address.
 inline int n64_tmem_find_covering(const N64TmemRegionTable& table, uint16_t tile_tmem_word) {
-    const int slot = tile_tmem_word != 0 ? 1 : 0;
-    if (slot < N64_TMEM_MAX_LOADED_REGIONS && table.regions[slot].valid) {
-        return slot;
+    const uint64_t tile_byte = static_cast<uint64_t>(tile_tmem_word) * 8ull;
+    int best = -1;
+    uint32_t best_generation = 0;
+    for (int i = 0; i < N64_TMEM_MAX_LOADED_REGIONS; ++i) {
+        const N64TmemRegion& region = table.regions[i];
+        if (!region.valid) {
+            continue;
+        }
+        const uint64_t start = static_cast<uint64_t>(region.base_word) * 8ull;
+        const uint64_t end = start + region.span_bytes;
+        if (tile_byte >= start && tile_byte < end) {
+            if (best < 0 || region.generation > best_generation) {
+                best = i;
+                best_generation = region.generation;
+            }
+        }
     }
-    return -1;
+    return best;
 }
 
 inline int n64_tmem_find_latest_for_legacy_slot(const N64TmemRegionTable& table, uint8_t legacy_slot) {
-    const int slot = legacy_slot & 1;
-    if (slot < N64_TMEM_MAX_LOADED_REGIONS && table.regions[slot].valid) {
-        return slot;
+    int best = -1;
+    uint32_t best_generation = 0;
+    for (int i = 0; i < N64_TMEM_MAX_LOADED_REGIONS; ++i) {
+        const N64TmemRegion& region = table.regions[i];
+        if (region.valid && region.legacy_slot == (legacy_slot & 1u)) {
+            if (best < 0 || region.generation > best_generation) {
+                best = i;
+                best_generation = region.generation;
+            }
+        }
     }
-    return -1;
+    return best;
+}
+
+// Contiguous N64-layout level geometry for a mip chain loaded as a linear block:
+// level dimensions come from the tile mask exponents, row stride from the
+// format's bits per texel. CI 16b/32b follow ImportTexture's RGBA fallback.
+inline bool n64_tmem_level_layout(uint8_t fmt, uint8_t siz, uint8_t masks, uint8_t maskt,
+                                  N64TmemLevelLayout* out) {
+    uint32_t bits = 0;
+    switch (fmt) {
+        case G_IM_FMT_RGBA:
+            if (siz == G_IM_SIZ_16b) {
+                bits = 16;
+            } else if (siz == G_IM_SIZ_32b) {
+                bits = 32;
+            }
+            break;
+        case G_IM_FMT_IA:
+            if (siz == G_IM_SIZ_4b) {
+                bits = 4;
+            } else if (siz == G_IM_SIZ_8b) {
+                bits = 8;
+            } else if (siz == G_IM_SIZ_16b) {
+                bits = 16;
+            }
+            break;
+        case G_IM_FMT_I:
+            if (siz == G_IM_SIZ_4b) {
+                bits = 4;
+            } else if (siz == G_IM_SIZ_8b) {
+                bits = 8;
+            }
+            break;
+        case G_IM_FMT_CI:
+            if (siz == G_IM_SIZ_4b) {
+                bits = 4;
+            } else if (siz == G_IM_SIZ_8b) {
+                bits = 8;
+            } else if (siz == G_IM_SIZ_16b) {
+                bits = 16;
+            } else if (siz == G_IM_SIZ_32b) {
+                bits = 32;
+            }
+            break;
+        default:
+            break;
+    }
+    if (bits == 0 || masks > 15 || maskt > 15) {
+        return false;
+    }
+    const uint32_t width = 1u << masks;
+    const uint32_t height = 1u << maskt;
+    const uint64_t row_bytes = (static_cast<uint64_t>(width) * bits + 7ull) / 8ull;
+    const uint64_t level_bytes = row_bytes * height;
+    if (row_bytes == 0 || level_bytes > 0xFFFFFFFFull) {
+        return false;
+    }
+    out->width = width;
+    out->height = height;
+    out->row_bytes = static_cast<uint32_t>(row_bytes);
+    out->level_bytes = static_cast<uint32_t>(level_bytes);
+    return true;
 }
 
 inline N64TmemResolution n64_tmem_resolve_tile(const N64TmemRegionTable& table, const N64TmemTileConfig& tile) {
     N64TmemResolution result{};
-    const uint8_t legacy_slot = tile.tmem_index & 1;
-    const int own = n64_tmem_find_latest_for_legacy_slot(table, legacy_slot);
-    if (own >= 0) {
+    const uint8_t legacy_slot = tile.tmem_index & 1u;
+    const int covering = n64_tmem_find_covering(table, tile.tmem);
+    if (covering >= 0) {
+        const N64TmemRegion& region = table.regions[covering];
+        const uint32_t base_bytes = static_cast<uint32_t>(region.base_word) * 8u;
+        const uint32_t tile_bytes = static_cast<uint32_t>(tile.tmem) * 8u;
+        const uint32_t offset = tile_bytes >= base_bytes ? tile_bytes - base_bytes : 0u;
+        N64TmemLevelLayout layout{};
+        const bool have_layout = n64_tmem_level_layout(tile.fmt, tile.siz, tile.masks, tile.maskt, &layout);
+        if (offset == 0) {
+            result.found = true;
+            result.region_index = covering;
+            result.lookup_region_index = covering;
+            result.payload_region_index = covering;
+            result.resolution = 0;
+            if (have_layout) {
+                result.layout = layout;
+            }
+            return result;
+        }
+        if (!have_layout) {
+            // An interior TMEM level of an unsupported format cannot be mapped safely.
+            return result;
+        }
+        const uint32_t remaining = region.span_bytes > offset ? region.span_bytes - offset : 0u;
+        if (remaining == 0) {
+            return result;
+        }
+        uint32_t level_bytes = layout.level_bytes;
+        if (level_bytes > remaining) {
+            level_bytes = remaining;
+        }
         result.found = true;
-        result.region_index = own;
-        result.lookup_region_index = own;
-        result.payload_region_index = own;
+        result.region_index = covering;
+        result.lookup_region_index = covering;
+        result.payload_region_index = covering;
         result.resolution = 0;
+        result.interior_level = true;
+        result.level_offset_bytes = offset;
+        result.level_bytes = level_bytes;
+        result.layout = layout;
+        result.layout.level_bytes = level_bytes;
         return result;
     }
+
+    // No covering load: preserve the legacy same-slot/other-slot whole-region fallback.
+    const int own = n64_tmem_find_latest_for_legacy_slot(table, legacy_slot);
     const int other = n64_tmem_find_latest_for_legacy_slot(table, legacy_slot ^ 1u);
-    if (other >= 0) {
-        result.found = true;
-        result.region_index = other;
-        result.lookup_region_index = other;
-        // Legacy behaviour extracted verbatim: the format import helpers read
-        // the tile's own slot again, losing the resolved fallback slot.
-        result.payload_region_index = static_cast<int>(legacy_slot);
-        result.resolution = 2;
+    int chosen = -1;
+    uint8_t resolution = 0;
+    if (own >= 0) {
+        chosen = own;
+        resolution = 1;
+    } else if (other >= 0) {
+        chosen = other;
+        resolution = 2;
     }
+    if (chosen < 0) {
+        return result;
+    }
+    result.found = true;
+    result.region_index = chosen;
+    result.lookup_region_index = chosen;
+    result.payload_region_index = chosen;
+    result.resolution = resolution;
     return result;
 }
 
