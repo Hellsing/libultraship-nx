@@ -240,12 +240,18 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
             return result;
         }
         const uint32_t remaining = region.span_bytes > offset ? region.span_bytes - offset : 0u;
-        if (remaining == 0) {
+        if (remaining < layout.row_bytes) {
+            // Partial-row remainder: fail closed instead of producing a zero-height level.
             return result;
         }
         uint32_t level_bytes = layout.level_bytes;
-        if (level_bytes > remaining) {
-            level_bytes = remaining;
+        const uint64_t whole_row_bytes =
+            static_cast<uint64_t>(remaining / layout.row_bytes) * layout.row_bytes;
+        if (level_bytes > whole_row_bytes) {
+            level_bytes = static_cast<uint32_t>(whole_row_bytes);
+        }
+        if (level_bytes == 0) {
+            return result;
         }
         result.found = true;
         result.region_index = covering;
@@ -277,6 +283,12 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
     result.region_index = chosen;
     result.resolution = resolution;
     return result;
+}
+
+template <typename RegionUsable>
+inline N64TmemResolution n64_tmem_resolve_tile(const N64TmemRegionTable& table, const N64TmemTileConfig& tile,
+                                               RegionUsable usable) {
+    return n64_tmem_resolve_tile_if(table, tile, usable);
 }
 
 inline N64TmemResolution n64_tmem_resolve_tile(const N64TmemRegionTable& table, const N64TmemTileConfig& tile) {
@@ -355,11 +367,12 @@ inline bool n64_tmem_source_key_equal(const N64TmemSourceKey& a, const N64TmemSo
 
 inline bool n64_tmem_needs_import(bool textures_changed, const N64TmemSourceKey& current, bool last_valid,
                                   const N64TmemSourceKey& last) {
-    // Legacy baseline: only explicit command invalidation triggers an import.
-    (void)current;
-    (void)last_valid;
-    (void)last;
-    return textures_changed;
+    if (textures_changed) {
+        return true;
+    }
+    // Source-identity invalidation also catches eviction, span shrink and
+    // fallback changes that the covering-index check cannot see.
+    return current.found && (!last_valid || !n64_tmem_source_key_equal(current, last));
 }
 
 // Plan the scalar import view for a resolved tile payload. The interpreter copies
@@ -444,9 +457,12 @@ inline N64TmemTriTextureSizes n64_tmem_compute_tri_texture_sizes(const N64TmemTr
     uint32_t tex_size_bytes = 0;
     uint32_t line_size = 0;
     const bool usesLoadedSizes =
-        (loaded_line_size != loaded_size || loaded_full_line != loaded_size) && loaded_line_size > 0;
+        p.interior_level ||
+        ((loaded_line_size != loaded_size || loaded_full_line != loaded_size) && loaded_line_size > 0);
     if (usesLoadedSizes) {
-        line_size = loaded_line_size;
+        const uint32_t fallback_line =
+            p.interior_level ? p.fallback_line_size_bytes : p.tile_line_size_bytes;
+        line_size = n64_get_effective_line_size(loaded_line_size, loaded_full_line, loaded_size, fallback_line);
         tex_size_bytes = loaded_size;
     } else {
         line_size = p.tile_line_size_bytes;
@@ -474,6 +490,12 @@ inline N64TmemTriTextureSizes n64_tmem_compute_tri_texture_sizes(const N64TmemTr
             break;
     }
     uint32_t tex_width = line_size;
+    if (tex_width == 0) {
+        tex_width = 1;
+    }
+    if (tex_height == 0) {
+        tex_height = 1;
+    }
     out.width2 = n64_get_tile_size_from_coordinates(p.uls, p.lrs);
     out.height2 = n64_get_tile_size_from_coordinates(p.ult, p.lrt);
     if (usesLoadedSizes) {
@@ -507,29 +529,34 @@ inline bool n64_texture_upload_dimensions_valid(uint32_t width, uint32_t height,
            height <= max_texture_size;
 }
 
-// Raw byte span recorded for a LoadTile command. Legacy baseline mirrors the
-// existing word_size_shift table (4b treated as one byte per texel).
+// Raw byte span recorded for a LoadTile command, using the format's bits per texel.
 inline uint32_t n64_tmem_load_tile_span_bytes(uint8_t siz, uint32_t tile_width, uint32_t tile_height) {
-    uint32_t shift = 0;
+    uint64_t bytes_per_row = 0;
     switch (siz) {
         case G_IM_SIZ_4b:
-            shift = 0;
+            bytes_per_row = (static_cast<uint64_t>(tile_width) + 1ull) / 2ull;
             break;
         case G_IM_SIZ_8b:
-            shift = 0;
+            bytes_per_row = tile_width;
             break;
         case G_IM_SIZ_16b:
-            shift = 1;
+            bytes_per_row = static_cast<uint64_t>(tile_width) * 2ull;
             break;
         case G_IM_SIZ_32b:
-            shift = 2;
+            bytes_per_row = static_cast<uint64_t>(tile_width) * 4ull;
+            break;
+        default:
+            bytes_per_row = tile_width;
             break;
     }
-    return (tile_width << shift) * tile_height;
+    const uint64_t total = bytes_per_row * tile_height;
+    if (total > 0xFFFFFFFFull) {
+        return 0;
+    }
+    return static_cast<uint32_t>(total);
 }
 
-// ImageRectangle tile geometry (RGBA8 view). Legacy baseline records regardless
-// of zero/negative dimensions.
+// ImageRectangle tile geometry (RGBA8 view); rejects zero/negative/overflowing regions.
 struct N64TmemImageRectRegion {
     uint32_t line_bytes = 0;
     uint32_t span_bytes = 0;
@@ -538,9 +565,16 @@ struct N64TmemImageRectRegion {
 
 inline N64TmemImageRectRegion n64_tmem_image_rect_region(int32_t w, int32_t h) {
     N64TmemImageRectRegion region{};
+    if (w <= 0 || h <= 0) {
+        return region;
+    }
     const uint32_t line = static_cast<uint32_t>(w) << (G_IM_SIZ_8b >> 1);
+    const uint64_t span = static_cast<uint64_t>(line) * static_cast<uint64_t>(h);
+    if (line == 0 || span == 0 || span > 0xFFFFFFFFull) {
+        return region;
+    }
     region.line_bytes = line;
-    region.span_bytes = line * static_cast<uint32_t>(h);
+    region.span_bytes = static_cast<uint32_t>(span);
     region.valid = true;
     return region;
 }

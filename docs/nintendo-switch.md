@@ -47,7 +47,11 @@ source ports on Switch, not for one specific game.
    (base word, byte span, load generation), resolves each tile against the
    covering load, maps interior linear-block mip levels by TMEM byte offset
    with mask-derived dimensions/stride, preserves legacy same/other-slot
-   fallback payloads, and clamps level reads to the loaded span.
+   fallback payloads, clamps level reads to the loaded span, rejects
+   partial-row remainders and invalid/oversized upload dimensions, keeps
+   interior-level row sizing authoritative in triangle UV normalization, and
+   tracks per-slot source identity so eviction, span shrink and fallback
+   changes invalidate previously imported GPU textures.
    Fast3D still has no per-pixel coverage buffer: non-blended `CVG_X_ALPHA`
    keeps the legacy 0.19 cutout approximation and the coverage flags are
    recorded rather than rendered. Alpha compare uses the existing float

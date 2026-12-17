@@ -382,7 +382,11 @@ ResolvedTextureSource Interpreter::ResolveTextureSource(int tile) const {
     config.lrs = tileState.lrs;
     config.lrt = tileState.lrt;
 
-    const N64TmemResolution resolution = n64_tmem_resolve_tile(mRdp->tmem_regions, config);
+    const N64TmemResolution resolution =
+        n64_tmem_resolve_tile(mRdp->tmem_regions, config, [this](int index) {
+            return index >= 0 && index < N64_TMEM_MAX_LOADED_REGIONS &&
+                   mRdp->loaded_regions[index].addr != nullptr;
+        });
     source.found = resolution.found;
     source.resolution = resolution.resolution;
     source.region_index = resolution.region_index;
@@ -477,6 +481,10 @@ void Interpreter::ImportTextureRgba16(int tile, bool importReplacement, const Re
     params.h_byte_scale = metadata->h_byte_scale;
     params.v_pixel_scale = metadata->v_pixel_scale;
     const N64Rgba16ImportPlan plan = n64_plan_rgba16_import(params);
+    if (!n64_texture_upload_dimensions_valid(plan.width, plan.height,
+                                             (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     n64_decode_rgba16_texels(addr, plan, mTexUploadBuffer);
 
     mRapi->UploadTexture(mTexUploadBuffer, plan.width, plan.height);
@@ -535,6 +543,9 @@ void Interpreter::ImportTextureRgba32(int tile, bool importReplacement, const Re
         full_image_line_size_bytes = width * 4;
     }
 
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     // Copy pixel by pixel, respecting full image stride (handles sub-tile loads)
     uint32_t fullImageStridePixels = full_image_line_size_bytes / 4;
     uint32_t i = 0;
@@ -579,6 +590,9 @@ void Interpreter::ImportTextureIA4(int tile, bool importReplacement, const Resol
         fullImageLineSizeBytes = widthBytes;
     }
 
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     uint32_t i = 0;
     for (uint32_t y = 0; y < height; y++) {
         for (uint32_t x = 0; x < width; x++) {
@@ -625,6 +639,9 @@ void Interpreter::ImportTextureIA8(int tile, bool importReplacement, const Resol
         fullImageLineSizeBytes = width;
     }
 
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     uint32_t i = 0;
     for (uint32_t y = 0; y < height; y++) {
         for (uint32_t x = 0; x < width; x++) {
@@ -672,6 +689,9 @@ void Interpreter::ImportTextureIA16(int tile, bool importReplacement, const Reso
         full_image_line_size_bytes = width * 2;
     }
 
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     uint32_t i = 0;
 
     for (uint32_t y = 0; y < height; y++) {
@@ -724,6 +744,9 @@ void Interpreter::ImportTextureI4(int tile, bool importReplacement, const Resolv
         fullImageLineSizeBytes = width / 2;
     }
 
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     uint32_t i = 0;
 
     for (uint32_t y = 0; y < height; y++) {
@@ -776,6 +799,9 @@ void Interpreter::ImportTextureI8(int tile, bool importReplacement, const Resolv
         fullImageLineSizeBytes = width;
     }
 
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     uint32_t i = 0;
     for (uint32_t y = 0; y < height; y++) {
         for (uint32_t x = 0; x < width; x++) {
@@ -861,6 +887,9 @@ void Interpreter::ImportTextureCi4(int tile, bool importReplacement, const Resol
         fullImageLineSizeBytes = resultLineSizeBytes;
     }
 
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     uint32_t i = 0;
     for (uint32_t y = 0; y < height; y++) {
         for (uint32_t x = 0; x < width; x++) {
@@ -908,6 +937,13 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement, const Resol
     LUS_RENDER_DIAG_INTERP_TRACE("import_ci8_loop_enter tile=%d size=%u line=%u full=%u addr=%p",
                              tile, sizeBytes, lineSizeBytes, fullImageLineSizeBytes, (const void*)addr);
 
+    if (sizeBytes == 0 || lineSizeBytes == 0 || fullImageLineSizeBytes == 0) {
+        return;
+    }
+    const uint32_t maxTextureSizeCi8 = (uint32_t)mRapi->GetMaxTextureSize();
+    if (static_cast<uint64_t>(sizeBytes) > static_cast<uint64_t>(maxTextureSizeCi8) * maxTextureSizeCi8 * 4ull) {
+        return;
+    }
     for (uint32_t i = 0, j = 0; i < sizeBytes; j += fullImageLineSizeBytes - lineSizeBytes) {
         for (uint32_t k = 0; k < lineSizeBytes; i++, k++, j++) {
             uint8_t idx = addr[j];
@@ -959,6 +995,9 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement, const Resol
         height = tile_h;
     }
 
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     mRapi->UploadTexture(mTexUploadBuffer, width, height);
 }
 
@@ -978,6 +1017,9 @@ void Interpreter::ImportTextureImg(int tile, bool importReplacement, const Resol
     uint16_t height = metadata->height;
     LUS_RENDER_DIAG_INTERP_TRACE("import_img tile=%d width=%u height=%u addr=%p",
                              tile, (unsigned)width, (unsigned)height, (const void*)addr);
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
+    }
     mRapi->UploadTexture(addr, width, height);
 }
 
@@ -1078,6 +1120,10 @@ void Interpreter::ImportTextureRaw(int tile, bool importReplacement, const Resol
             uploadWidth = resultNewLineSize / 4;
             uploadHeight = resultNewHeight;
         }
+    }
+    if (!n64_texture_upload_dimensions_valid(uploadWidth, uploadHeight,
+                                             (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
     }
     mRapi->UploadTexture(mTexUploadBuffer, uploadWidth, uploadHeight);
 }
@@ -1269,8 +1315,12 @@ void Interpreter::ImportTextureMask(int i, int tile, const ResolvedTextureSource
         return;
     }
 
-    uint32_t width = mRdp->texture_tile[tile].line_size_bytes;
-    uint32_t height = source.texture.orig_size_bytes / mRdp->texture_tile[tile].line_size_bytes;
+    const uint32_t maskLineSize = mRdp->texture_tile[tile].line_size_bytes;
+    if (maskLineSize == 0) {
+        return;
+    }
+    uint32_t width = maskLineSize;
+    uint32_t height = source.texture.orig_size_bytes / maskLineSize;
     switch (mRdp->texture_tile[tile].siz) {
         case G_IM_SIZ_4b:
             width *= 2;
@@ -1284,6 +1334,10 @@ void Interpreter::ImportTextureMask(int i, int tile, const ResolvedTextureSource
         case G_IM_SIZ_32b:
             width /= 4;
             break;
+    }
+
+    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
+        return;
     }
 
     for (uint32_t texIndex = 0; texIndex < width * height; texIndex++) {
@@ -2536,9 +2590,10 @@ void Interpreter::GfxDpLoadTile(uint8_t tile, uint32_t uls, uint32_t ult, uint32
     uint32_t tile_height = ((lrt - ult) >> G_TEXTURE_IMAGE_FRAC) + 1;
     uint32_t full_image_width = mRdp->texture_to_load.width;
 
-    uint32_t offset_x_in_bytes = offset_x << word_size_shift;
-    uint32_t tile_line_size_bytes = tile_width << word_size_shift;
-    uint32_t full_image_line_size_bytes = full_image_width << word_size_shift;
+    const bool is_4b = mRdp->texture_to_load.siz == G_IM_SIZ_4b;
+    uint32_t offset_x_in_bytes = is_4b ? (offset_x >> 1) : (offset_x << word_size_shift);
+    uint32_t tile_line_size_bytes = is_4b ? (tile_width + 1) / 2 : (tile_width << word_size_shift);
+    uint32_t full_image_line_size_bytes = is_4b ? (full_image_width + 1) / 2 : (full_image_width << word_size_shift);
 
     uint32_t orig_size_bytes = tile_line_size_bytes * tile_height;
     const uint32_t region_span_bytes =
@@ -2874,6 +2929,13 @@ void Interpreter::GfxDpImageRectangle(int32_t tile, int32_t w, int32_t h, int32_
     ur->u = lrs * 32;
     ur->v = ult * 32;
 
+    const N64TmemImageRectRegion imageRegion = n64_tmem_image_rect_region(w, h);
+    const uint8_t legacySlot = mRdp->texture_tile[tile].tmem_index & 1u;
+    auto& loadtex = mRdp->loaded_texture[legacySlot];
+    if (!imageRegion.valid || loadtex.addr == nullptr) {
+        return;
+    }
+
     // ensure we have the correct texture size, format and starting position
     mRdp->texture_tile[tile].siz = G_IM_SIZ_8b;
     mRdp->texture_tile[tile].fmt = G_IM_FMT_RGBA;
@@ -2885,12 +2947,12 @@ void Interpreter::GfxDpImageRectangle(int32_t tile, int32_t w, int32_t h, int32_
     mRdp->texture_tile[tile].ult = 0 * 4;
     mRdp->texture_tile[tile].lrs = w * 4;
     mRdp->texture_tile[tile].lrt = h * 4;
-    const N64TmemImageRectRegion imageRegion = n64_tmem_image_rect_region(w, h);
     mRdp->texture_tile[tile].line_size_bytes = imageRegion.line_bytes;
 
-    const uint8_t legacySlot = mRdp->texture_tile[tile].tmem_index & 1u;
-    auto& loadtex = mRdp->loaded_texture[legacySlot];
     loadtex.raw_tex_metadata = {};
+    loadtex.tex_flags = 0;
+    loadtex.masked = false;
+    loadtex.blended = false;
     loadtex.full_image_line_size_bytes = loadtex.line_size_bytes = imageRegion.line_bytes;
     loadtex.size_bytes = loadtex.orig_size_bytes = imageRegion.span_bytes;
     const int regionIndex = n64_tmem_record_load(mRdp->tmem_regions, mRdp->texture_tile[tile].tmem,
