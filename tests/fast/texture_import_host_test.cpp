@@ -423,6 +423,210 @@ void TestFailClosedWithoutLoad() {
           "empty table leaves layout unset");
 }
 
+void TestTriTextureSizingInteriorLevels() {
+    Fixture fixture{};
+    SetupWorldCellFixture(fixture);
+    const auto check_level = [&](const N64TmemTileConfig& tile, uint32_t expectedW, uint32_t expectedH,
+                                 const char* label) {
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+        Check(res.found && res.interior_level, label);
+        const Payload& payload = fixture.payloads[res.region_index];
+        N64TmemViewPlanParams viewParams{};
+        viewParams.hd_scaled = false;
+        viewParams.has_addr = true;
+        viewParams.payload_size_bytes = payload.size_bytes;
+        viewParams.payload_line_size_bytes = payload.line_bytes;
+        viewParams.payload_full_line_size_bytes = payload.full_line_bytes;
+        viewParams.payload_orig_size_bytes = payload.size_bytes;
+        viewParams.tile_line_size_bytes = tile.line_size_bytes;
+        const N64TmemViewPlan view = n64_tmem_make_view_plan(res, viewParams);
+        N64TmemTriSizeParams params{};
+        params.interior_level = view.interior_level;
+        params.loaded_line_size_bytes = view.line_size_bytes;
+        params.loaded_size_bytes = view.size_bytes;
+        params.loaded_full_line_size_bytes = view.full_image_line_size_bytes;
+        params.loaded_orig_size_bytes = view.orig_size_bytes;
+        params.fallback_line_size_bytes = view.fallback_line_size_bytes;
+        params.tile_line_size_bytes = tile.line_size_bytes;
+        params.tile_siz = tile.siz;
+        params.cms = 0;
+        params.cmt = 0;
+        params.masks = tile.masks;
+        params.maskt = tile.maskt;
+        params.uls = tile.uls;
+        params.ult = tile.ult;
+        params.lrs = tile.lrs;
+        params.lrt = tile.lrt;
+        params.h_byte_scale = 1.0f;
+        params.v_pixel_scale = 1.0f;
+        const N64TmemTriTextureSizes sizes = n64_tmem_compute_tri_texture_sizes(params);
+        Check(sizes.width == expectedW, "interior level tri width");
+        Check(sizes.height == expectedH, "interior level tri height");
+        Check(sizes.height != 0, "interior level tri height is nonzero (no UV divide by zero)");
+    };
+
+    // 1x1 level at TMEM word 0x156 with tile line 8 bytes (SSSV level 5).
+    check_level(MakeTile(0x0156, G_IM_FMT_RGBA, G_IM_SIZ_16b, 0, 0, 1, 1, 1), 1, 1,
+                "1x1 interior mip level resolves");
+    // 2x1 single-row interior level (row_bytes 4, level_bytes 4, tile line 8).
+    check_level(MakeTile(0x0156, G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, 0, 1, 2, 1), 2, 1,
+                "2x1 single-row interior mip level resolves");
+
+    // Legacy control: exact-base 32x32 chain level keeps its 32x32 tri size.
+    const N64TmemTileConfig tile0 = MakeTile(0x0000, G_IM_FMT_RGBA, G_IM_SIZ_16b, 5, 5, 8, 32, 32);
+    const N64TmemResolution res0 = n64_tmem_resolve_tile(fixture.table, tile0);
+    const Payload& payload0 = fixture.payloads[res0.region_index];
+    N64TmemViewPlanParams viewParams{};
+    viewParams.has_addr = true;
+    viewParams.payload_size_bytes = payload0.size_bytes;
+    viewParams.payload_line_size_bytes = payload0.line_bytes;
+    viewParams.payload_full_line_size_bytes = payload0.full_line_bytes;
+    viewParams.payload_orig_size_bytes = payload0.size_bytes;
+    viewParams.tile_line_size_bytes = tile0.line_size_bytes;
+    const N64TmemViewPlan view0 = n64_tmem_make_view_plan(res0, viewParams);
+    N64TmemTriSizeParams params0{};
+    params0.interior_level = view0.interior_level;
+    params0.loaded_line_size_bytes = view0.line_size_bytes;
+    params0.loaded_size_bytes = view0.size_bytes;
+    params0.loaded_full_line_size_bytes = view0.full_image_line_size_bytes;
+    params0.loaded_orig_size_bytes = view0.orig_size_bytes;
+    params0.fallback_line_size_bytes = view0.fallback_line_size_bytes;
+    params0.tile_line_size_bytes = tile0.line_size_bytes;
+    params0.tile_siz = tile0.siz;
+    params0.masks = tile0.masks;
+    params0.maskt = tile0.maskt;
+    params0.uls = tile0.uls;
+    params0.ult = tile0.ult;
+    params0.lrs = tile0.lrs;
+    params0.lrt = tile0.lrt;
+    const N64TmemTriTextureSizes sizes0 = n64_tmem_compute_tri_texture_sizes(params0);
+    Check(sizes0.width == 32 && sizes0.height == 32, "exact-base chain level tri size stays 32x32");
+}
+
+void TestPartialRowFailClosed() {
+    Fixture fixture{};
+    n64_tmem_reset(fixture.table);
+    fixture.payloads.fill({});
+    fixture.RecordLoad(0x0000, 20, 0, Payload{ 20, 8, 8 });
+    // Tile at TMEM word 1 (byte offset 0x8) uses an 8x8 RGBA16 mask layout
+    // (row_bytes 16) while only 12 bytes remain in the region span.
+    const N64TmemTileConfig tile = MakeTile(0x0001, G_IM_FMT_RGBA, G_IM_SIZ_16b, 3, 3, 2, 8, 8);
+    const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+    Check(!res.found, "partial-row interior level fails closed");
+    Check(res.region_index == -1, "partial-row failure leaves region index unset");
+    Check(!res.interior_level && res.level_bytes == 0, "partial-row failure clears interior layout");
+
+    // One whole row remains (offset 8, span 24 -> remaining 16 == row_bytes).
+    Fixture rowFixture{};
+    n64_tmem_reset(rowFixture.table);
+    rowFixture.payloads.fill({});
+    rowFixture.RecordLoad(0x0000, 24, 0, Payload{ 24, 8, 8 });
+    const N64TmemResolution rowRes = n64_tmem_resolve_tile(rowFixture.table, tile);
+    Check(rowRes.found && rowRes.interior_level, "whole-row remainder resolves");
+    Check(rowRes.level_bytes == 16 && rowRes.layout.level_bytes == 16, "whole-row remainder clamps to one row");
+    Check(rowRes.layout.row_bytes == 16, "whole-row remainder keeps row stride");
+
+    Check(!n64_texture_upload_dimensions_valid(0, 1, 4096), "zero width upload rejected");
+    Check(!n64_texture_upload_dimensions_valid(1, 0, 4096), "zero height upload rejected");
+    Check(n64_texture_upload_dimensions_valid(4096, 4096, 4096), "max texture size accepted");
+    Check(!n64_texture_upload_dimensions_valid(4097, 32, 4096), "oversized width upload rejected");
+    Check(!n64_texture_upload_dimensions_valid(32, 4097, 4096), "oversized height upload rejected");
+}
+
+void TestSourceKeyInvalidation() {
+    N64TmemRegionTable table{};
+    n64_tmem_reset(table);
+    n64_tmem_record_load(table, 0x0000, 64, 0);
+    const N64TmemTileConfig tile0 = MakeTile(0x0000, G_IM_FMT_RGBA, G_IM_SIZ_16b, 2, 2, 2, 4, 4);
+    const N64TmemResolution baseline = n64_tmem_resolve_tile(table, tile0);
+    const N64TmemSourceKey key0 = n64_tmem_make_source_key(baseline, table);
+    Check(baseline.found && key0.found, "baseline source key found");
+    Check(!n64_tmem_needs_import(false, key0, true, key0), "unchanged source does not import");
+    Check(n64_tmem_needs_import(true, key0, true, key0), "explicit invalidation still imports");
+
+    // Eviction: fill the 16-entry table, then add a 17th region so the tile's
+    // original region is evicted and resolution falls back to another slot.
+    N64TmemRegionTable evict{};
+    n64_tmem_reset(evict);
+    n64_tmem_record_load(evict, 0x0000, 64, 0);
+    for (int i = 1; i <= N64_TMEM_MAX_LOADED_REGIONS; ++i) {
+        n64_tmem_record_load(evict, static_cast<uint16_t>(0x10 * i), 64, 1);
+    }
+    const N64TmemResolution evictedRes = n64_tmem_resolve_tile(evict, tile0);
+    const N64TmemSourceKey evictedKey = n64_tmem_make_source_key(evictedRes, evict);
+    Check(evictedRes.found && evictedRes.resolution == 2, "evicted tile resolves another slot fallback");
+    Check(!n64_tmem_source_key_equal(key0, evictedKey), "eviction changes the source key");
+    Check(n64_tmem_needs_import(false, evictedKey, true, key0),
+          "eviction invalidates a previously imported shader slot");
+
+    // Same-base reload with a smaller span: interior level no longer covered.
+    N64TmemRegionTable shrink{};
+    n64_tmem_reset(shrink);
+    n64_tmem_record_load(shrink, 0x0000, 2746, 0);
+    const N64TmemTileConfig tile1 = MakeTile(0x0100, G_IM_FMT_RGBA, G_IM_SIZ_16b, 4, 4, 4, 16, 16);
+    const N64TmemResolution beforeShrink = n64_tmem_resolve_tile(shrink, tile1);
+    const N64TmemSourceKey shrinkKey = n64_tmem_make_source_key(beforeShrink, shrink);
+    Check(beforeShrink.found && beforeShrink.interior_level, "interior level initially resolves");
+    n64_tmem_record_load(shrink, 0x0000, 64, 0);
+    const N64TmemResolution afterShrink = n64_tmem_resolve_tile(shrink, tile1);
+    const N64TmemSourceKey shrunkKey = n64_tmem_make_source_key(afterShrink, shrink);
+    Check(afterShrink.found && afterShrink.resolution == 2 && !afterShrink.interior_level,
+          "span shrink moves tile to fallback");
+    Check(!n64_tmem_source_key_equal(shrinkKey, shrunkKey), "span shrink changes the source key");
+    Check(n64_tmem_needs_import(false, shrunkKey, true, shrinkKey),
+          "span shrink invalidates a previously imported shader slot");
+
+    // Fallback change: new load in the fallback legacy slot changes source.
+    N64TmemRegionTable fb{};
+    n64_tmem_reset(fb);
+    n64_tmem_record_load(fb, 0x0000, 64, 0);
+    const N64TmemTileConfig stray = MakeTile(0x0100, G_IM_FMT_RGBA, G_IM_SIZ_16b, 2, 2, 2, 4, 4);
+    const N64TmemResolution fb0 = n64_tmem_resolve_tile(fb, stray);
+    const N64TmemSourceKey fbKey0 = n64_tmem_make_source_key(fb0, fb);
+    Check(fb0.found && fb0.resolution == 2, "initial fallback resolves other legacy slot");
+    n64_tmem_record_load(fb, 0x0180, 512, 1);
+    const N64TmemResolution fb1 = n64_tmem_resolve_tile(fb, stray);
+    const N64TmemSourceKey fbKey1 = n64_tmem_make_source_key(fb1, fb);
+    Check(fb1.found && fb1.resolution == 1, "new legacy-slot load changes fallback source");
+    Check(!n64_tmem_source_key_equal(fbKey0, fbKey1), "fallback change alters the source key");
+    Check(n64_tmem_needs_import(false, fbKey1, true, fbKey0),
+          "fallback source change invalidates a previously imported shader slot");
+}
+
+void TestNullAddressUsablePredicate() {
+    N64TmemRegionTable table{};
+    n64_tmem_reset(table);
+    const int nullRegion = n64_tmem_record_load(table, 0x0000, 2746, 0);
+    const int otherRegion = n64_tmem_record_load(table, 0x0180, 512, 1);
+    const N64TmemTileConfig tile = MakeTile(0x0100, G_IM_FMT_RGBA, G_IM_SIZ_16b, 4, 4, 4, 16, 16);
+    bool usable[N64_TMEM_MAX_LOADED_REGIONS] = {};
+    usable[otherRegion] = true;
+    const N64TmemResolution res =
+        n64_tmem_resolve_tile_if(table, tile, [&](int index) { return usable[index]; });
+    Check(res.found && res.region_index == otherRegion, "null-address covering region is skipped");
+    Check(res.resolution == 1 && !res.interior_level, "usable fallback region selected");
+    Check(nullRegion != otherRegion, "distinct region indices");
+}
+
+void TestLoadTileSpan() {
+    Check(n64_tmem_load_tile_span_bytes(G_IM_SIZ_4b, 16, 16) == 128, "4b LoadTile span is half of 8b bytes");
+    Check(n64_tmem_load_tile_span_bytes(G_IM_SIZ_4b, 3, 3) == 6, "4b odd-width LoadTile span rounds up per row");
+    Check(n64_tmem_load_tile_span_bytes(G_IM_SIZ_8b, 16, 16) == 256, "8b LoadTile span");
+    Check(n64_tmem_load_tile_span_bytes(G_IM_SIZ_16b, 16, 16) == 512, "16b LoadTile span");
+    Check(n64_tmem_load_tile_span_bytes(G_IM_SIZ_32b, 16, 16) == 1024, "32b LoadTile span");
+}
+
+void TestImageRectangleGeometry() {
+    const N64TmemImageRectRegion valid = n64_tmem_image_rect_region(4, 4);
+    Check(valid.valid && valid.line_bytes == 4 && valid.span_bytes == 16, "valid ImageRectangle geometry");
+    const N64TmemImageRectRegion zeroW = n64_tmem_image_rect_region(0, 4);
+    Check(!zeroW.valid && zeroW.span_bytes == 0, "zero-width ImageRectangle rejected");
+    const N64TmemImageRectRegion zeroH = n64_tmem_image_rect_region(4, 0);
+    Check(!zeroH.valid && zeroH.span_bytes == 0, "zero-height ImageRectangle rejected");
+    const N64TmemImageRectRegion negW = n64_tmem_image_rect_region(-1, 4);
+    Check(!negW.valid && negW.span_bytes == 0, "negative-width ImageRectangle rejected");
+}
+
 void TestLegacyNegativeControl() {
     // Simulate the pre-fix two-slot rule directly: slot = tmem != 0, latest
     // nonzero-slot load wins, no interior level offset/layout.
@@ -468,6 +672,12 @@ int main() {
     TestRegionPriorityAndBoundedTable();
     TestLevelLayoutFormats();
     TestFailClosedWithoutLoad();
+    TestTriTextureSizingInteriorLevels();
+    TestPartialRowFailClosed();
+    TestSourceKeyInvalidation();
+    TestNullAddressUsablePredicate();
+    TestLoadTileSpan();
+    TestImageRectangleGeometry();
     TestLegacyNegativeControl();
 
     if (g_failures != 0) {

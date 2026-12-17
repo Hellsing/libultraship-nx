@@ -101,6 +101,35 @@ class SdkContractTests(unittest.TestCase):
             self.assertIn(needle, interp)
         self.assertNotIn("mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index]", interp)
 
+    def test_tmem_review_followup_contract(self):
+        tmem = read("include/fast/n64_tmem.h")
+        for needle in ("#include <cmath>", "#include <cstdint>",
+                       "N64TmemTriTextureSizes", "n64_tmem_compute_tri_texture_sizes",
+                       "N64TmemSourceKey", "n64_tmem_needs_import",
+                       "N64TmemViewPlan", "n64_tmem_make_view_plan",
+                       "n64_tmem_load_tile_span_bytes", "n64_tmem_image_rect_region",
+                       "n64_texture_upload_dimensions_valid", "n64_tmem_resolve_tile_if",
+                       "uint64_t generation"):
+            self.assertTrue(needle in tmem, f"missing in n64_tmem.h: {needle}")
+        self.assertTrue("lookup_region_index" not in tmem, "duplicate lookup_region_index remains")
+        self.assertTrue("payload_region_index" not in tmem, "duplicate payload_region_index remains")
+        header = read("include/fast/interpreter.h")
+        self.assertTrue("struct LoadedTextureView" in header, "missing LoadedTextureView")
+        start = header.index("struct ResolvedTextureSource")
+        end = header.index("};", start)
+        source = header[start:end]
+        self.assertTrue("LoadedTextureView texture" in source, "ResolvedTextureSource not scalar view")
+        self.assertTrue("LoadedTexture lookup_texture" not in source, "duplicate lookup_texture remains")
+        self.assertTrue("LoadedTexture texture" not in source, "ResolvedTextureSource owns shared_ptr copy")
+        interp = read("src/fast/interpreter.cpp")
+        self.assertTrue("mRdp->loaded_regions[index].addr != nullptr" in interp,
+                        "resolver does not skip null-address regions")
+        self.assertTrue("if (!imageRegion.valid || loadtex.addr == nullptr)" in interp,
+                        "ImageRectangle does not validate payload before recording")
+        self.assertTrue("loadtex.tex_flags = 0;" in interp, "ImageRectangle does not clear stale flags")
+        self.assertGreaterEqual(interp.count("!n64_texture_upload_dimensions_valid("), 8,
+                                "importers lack upload dimension guards")
+
     def test_templates_use_captured_alpha_for_dynamic_threshold(self):
         expected = {
             "src/fast/shaders/deko3d/default.shader.glsl":
