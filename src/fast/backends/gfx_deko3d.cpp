@@ -322,6 +322,7 @@ class ShaderCompiler {
         mCv.notify_all();
         LUS_RENDER_DIAG_SHADER_TRACE("shader_job_queued stage=%s", stageName);
         LUS_RENDER_DIAG_SHADER_TRACE("shader_wait_enter stage=%s", stageName);
+        LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::ShaderWaits);
         LUS_RENDER_DIAG_STAGE(RenderDiagStage::ShaderWait, RenderDiagPhase::Enter, stage == uam::Stage::Vertex ? 1 : 2, glsl.size());
         mCv.wait(lock, [this] { return mJob == Job::Done; });
         LUS_RENDER_DIAG_STAGE(RenderDiagStage::ShaderWait, RenderDiagPhase::Return, stage == uam::Stage::Vertex ? 1 : 2, 0);
@@ -372,7 +373,11 @@ class ShaderCompiler {
             LUS_RENDER_DIAG_SHADER_TRACE("uam_compile_enter stage=%s source_bytes=%zu",
                                      stageName, strlen(src->c_str()));
             LUS_RENDER_DIAG_STAGE(RenderDiagStage::ShaderCompile, RenderDiagPhase::Enter, stage == uam::Stage::Vertex ? 1 : 2, 0);
+            LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::ShaderCompiles);
             uam::Result r = uam::compile(stage, src->c_str());
+            if (!r.ok) {
+                LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::ShaderCompileFailures);
+            }
             LUS_RENDER_DIAG_STAGE(RenderDiagStage::ShaderCompile, RenderDiagPhase::Return, r.ok ? 1 : 0, r.dksh.size());
             const double ms = armTicksToNs(armGetSystemTick() - t0) / 1e6;
             LUS_RENDER_DIAG_SHADER_TRACE("uam_compile_return stage=%s ok=%d ms=%.1f dksh_bytes=%zu log_bytes=%zu",
@@ -736,13 +741,16 @@ struct GfxRenderingAPIDeko3d::Impl {
 
     void CheckQueue(const char* where) {
         LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoCheckQueue, RenderDiagPhase::Enter, 0, 0);
-        if (dkQueueIsInErrorState(queue)) {
+        const bool queueError = dkQueueIsInErrorState(queue);
+        if (queueError) {
+            LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::DekoQueueErrors);
+            LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoCheckQueue, RenderDiagPhase::Point, 1, 0);
             SPDLOG_CRITICAL("deko3d: queue in error state before {}", where);
             spdlog::default_logger()->flush();
             Ship::Switch::PrintErrorMessageToScreen("\x1b[2;2Hdeko3d: GPU fault (queue in error state)\x1b[4;2Hbefore %s",
                                                     where);
         }
-        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoCheckQueue, RenderDiagPhase::Return, 0, 0);
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoCheckQueue, RenderDiagPhase::Return, queueError ? 1 : 0, 0);
     }
 
     // ------------------------------------------------------------------ swapchain
@@ -751,17 +759,22 @@ struct GfxRenderingAPIDeko3d::Impl {
         if (!swapchain) {
             return;
         }
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoSwapchain, RenderDiagPhase::Enter, 0, 0);
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoWaitIdle, RenderDiagPhase::Enter, 1, 0);
         dkQueueWaitIdle(queue);
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoWaitIdle, RenderDiagPhase::Return, 1, 0);
         dkSwapchainDestroy(swapchain);
         swapchain = nullptr;
         for (uint32_t i = 0; i < kSwapchainImages; i++) {
             images.Free(swapMem[i]);
             swapMem[i] = {};
         }
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoSwapchain, RenderDiagPhase::Return, 0, 0);
     }
 
     void CreateSwapchain(uint32_t w, uint32_t h) {
         DKTRACE("CreateSwapchain %ux%u", w, h);
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoSwapchain, RenderDiagPhase::Enter, w, h);
         DestroySwapchain();
         NWindow* win = nwindowGetDefault();
         // SDL's Switch video driver attaches an EGL surface to the default NWindow when it creates
@@ -807,6 +820,7 @@ struct GfxRenderingAPIDeko3d::Impl {
         }
         CreateDepthImage(fb0, w, h);
         SPDLOG_INFO("deko3d: swapchain {}x{}", w, h);
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoSwapchain, RenderDiagPhase::Return, w, h);
     }
 
     // ------------------------------------------------------------------ frames
@@ -1055,6 +1069,7 @@ struct GfxRenderingAPIDeko3d::Impl {
         if (!Recording()) {
             return;
         }
+        LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::DekoFlushAndWaits);
         LUS_RENDER_DIAG_BACKEND_TRACE("flushandwait_enter upload_off=%u", cur->upload.offset);
         CheckQueue("flush");
         DkCmdList list = dkCmdBufFinishList(cmdbuf);
@@ -1125,13 +1140,17 @@ struct GfxRenderingAPIDeko3d::Impl {
     }
 
     void ProcessDeferred(FrameSlot& s) {
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoDeferred, RenderDiagPhase::Enter,
+                              (int64_t)s.deferred.size(), 0);
         for (auto& d : s.deferred) {
+            LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::DekoDeferredFrees);
             images.Free(d.mem);
             if (d.texId) {
                 freeTexIds.push_back(d.texId);
             }
         }
         s.deferred.clear();
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoDeferred, RenderDiagPhase::Return, 0, 0);
     }
 
     // A barrier before the next draw: makes uploads/copies/descriptor writes and render-target
@@ -1215,20 +1234,27 @@ struct GfxRenderingAPIDeko3d::Impl {
 
     void UploadTexture(const uint8_t* rgba, uint32_t w, uint32_t h, const char* tag = "tex") {
         SWITCH_PROF_DK(PROF_GL_TEX);
+        const int64_t diagTile = (int64_t)curTile;
+        const int64_t diagDims = ((int64_t)w << 16) | (int64_t)h;
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoTextureUpload, RenderDiagPhase::Enter, diagTile, diagDims);
         LUS_RENDER_DIAG_BACKEND_TRACE("upload_texture_enter tag=%s w=%u h=%u tile=%d recording=%d",
                              tag, w, h, curTile, Recording() ? 1 : 0);
         if (w == 0 || h == 0) {
             LUS_RENDER_DIAG_BACKEND_TRACE("upload_texture_return reason=zero_size");
+            LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoTextureUpload, RenderDiagPhase::Return, diagTile, diagDims);
             return;
         }
         const uint32_t id = curTexIds[curTile];
         if (id == 0 || id >= textures.size()) {
             LUS_RENDER_DIAG_BACKEND_TRACE("upload_texture_return reason=bad_id id=%u", id);
+            LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoTextureUpload, RenderDiagPhase::Return, diagTile, diagDims);
             return;
         }
+        LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::DekoTextureUploads);
         if (!Recording()) {
             pendingUploads.push_back({ id, w, h, std::vector<uint8_t>(rgba, rgba + (size_t)w * h * 4) });
             LUS_RENDER_DIAG_BACKEND_TRACE("upload_texture_pending id=%u", id);
+            LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoTextureUpload, RenderDiagPhase::Return, diagTile, diagDims);
             return;
         }
         TextureDk& t = textures[id];
@@ -1262,6 +1288,7 @@ struct GfxRenderingAPIDeko3d::Impl {
         DkGpuAddr gpu;
         if (UploadAlloc(w * h * 4, 256, &cpu, &gpu) == UINT32_MAX) {
             LUS_RENDER_DIAG_BACKEND_TRACE("upload_texture_return reason=upload_alloc");
+            LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoTextureUpload, RenderDiagPhase::Return, diagTile, diagDims);
             return;
         }
         memcpy(cpu, rgba, w * h * 4);
@@ -1274,6 +1301,7 @@ struct GfxRenderingAPIDeko3d::Impl {
         WriteImageDescriptor(id, t.image);
         texturesDirty = true;
         LUS_RENDER_DIAG_BACKEND_TRACE("upload_texture_return ok=1");
+        LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoTextureUpload, RenderDiagPhase::Return, diagTile, diagDims);
     }
 
     static uint8_t WrapIndex(uint32_t cm) {
@@ -1982,6 +2010,7 @@ struct GfxRenderingAPIDeko3d::Impl {
 
     void DrawTriangles(float* vbo, size_t lenFloats, size_t numTris) {
         SWITCH_PROF_DK(PROF_GL_DRAW);
+        LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::DekoDraws);
         LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoDraw, RenderDiagPhase::Enter, lenFloats, numTris);
         LUS_RENDER_DIAG_BACKEND_TRACE("draw_enter len=%zu tris=%zu recording=%d prog=%p valid=%d",
                              lenFloats, numTris, Recording() ? 1 : 0, (void*)curProg,
@@ -1997,6 +2026,7 @@ struct GfxRenderingAPIDeko3d::Impl {
         }
 #endif
         if (!Recording() || !curProg || !curProg->valid || numTris == 0) {
+            LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::DekoDrawsSkipped);
             LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoDraw, RenderDiagPhase::Return, lenFloats, numTris);
             LUS_RENDER_DIAG_BACKEND_TRACE("draw_return reason=early");
             return;
@@ -2007,6 +2037,7 @@ struct GfxRenderingAPIDeko3d::Impl {
         const uint32_t upload_off = UploadAlloc(bytes, 16, &cpu, &gpu);
         LUS_RENDER_DIAG_BACKEND_TRACE("draw_upload_return off=0x%x bytes=%u", upload_off, bytes);
         if (upload_off == UINT32_MAX) {
+            LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::DekoDrawsSkipped);
             LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoDraw, RenderDiagPhase::Return, lenFloats, numTris);
             LUS_RENDER_DIAG_BACKEND_TRACE("draw_return reason=upload_alloc");
             return;
@@ -2051,6 +2082,7 @@ struct GfxRenderingAPIDeko3d::Impl {
             LUS_RENDER_DIAG_SHADER_TRACE("first_game_draw_return tris=%zu", numTris);
         }
 #endif
+        LUS_RENDER_DIAG_ADD_COUNTER(Fast::RenderDiagCounter::DekoDrawTris, numTris);
         LUS_RENDER_DIAG_STAGE(RenderDiagStage::DekoDraw, RenderDiagPhase::Return, lenFloats, numTris);
         LUS_RENDER_DIAG_BACKEND_TRACE("draw_return ok=1");
     }

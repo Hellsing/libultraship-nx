@@ -138,6 +138,7 @@ void GfxSetInstance(std::shared_ptr<Interpreter> gfx) {
 
 void Interpreter::Flush() {
     if (mBufVboLen > 0) {
+        LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::InterpVboFlushes);
         LUS_RENDER_DIAG_INTERP_TRACE("flush_enter len=%zu tris=%zu", mBufVboLen, mBufVboNumTris);
         // N64 prim depth is 15-bit (0 near, 0x7FFF far); normalize by 32768 so
         // the far value stays strictly below the 1.0 depth clear (see n64_rdp.h).
@@ -154,6 +155,7 @@ void Interpreter::Flush() {
 ShaderProgram* Interpreter::LookupOrCreateShaderProgram(uint64_t id0, uint64_t id1) {
     ShaderProgram* prg = mRapi->LookupShader(id0, id1);
     if (prg == nullptr) {
+        LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::InterpShaderProgramCreates);
         mRapi->UnloadShader(mRenderingState.mShaderProgram);
         prg = mRapi->CreateAndLoadNewShader(id0, id1);
         mRenderingState.mShaderProgram = prg;
@@ -1129,6 +1131,7 @@ void Interpreter::ImportTextureRaw(int tile, bool importReplacement, const Resol
 }
 
 void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const ResolvedTextureSource* resolved) {
+    LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::InterpTextureImports);
     uint8_t fmt = mRdp->texture_tile[tile].fmt;
     uint8_t siz = mRdp->texture_tile[tile].siz;
     uint8_t paletteIndex = mRdp->texture_tile[tile].palette;
@@ -1701,6 +1704,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     if (v1->clip_rej & v2->clip_rej & v3->clip_rej) {
         // The whole triangle lies outside the visible area
+        LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::InterpTrisClipRejected);
         return;
     }
 
@@ -1731,17 +1735,21 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
         if (cull_type == cull_front) {
             if (cross <= 0) {
+                LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::InterpTrisCulled);
                 return;
             }
         } else if (cull_type == cull_back) {
             if (cross >= 0) {
+                LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::InterpTrisCulled);
                 return;
             }
         } else if (cull_type == cull_both) {
             // Why is this even an option?
+            LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::InterpTrisCulled);
             return;
         }
     }
+    LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::InterpTrisSubmitted);
 
     // depth_test is set when the fragment has a depth value to compare (either from vertex Z via
     // RSP G_ZBUFFER, or from the prim-depth register via G_ZS_PRIM) and Z_CMP is requested.
@@ -1869,6 +1877,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             if (n64_tmem_needs_import(mRdp->textures_changed[i], source.key, mLastSourceValid[i],
                                       mLastSourceKey[i])) {
                 Flush();
+                LUS_RENDER_DIAG_STAGE(RenderDiagStage::InterpTextureImport, RenderDiagPhase::Enter,
+                                      (int64_t)tile, (int64_t)source.texture.size_bytes);
                 ImportTexture(i, tile, false, &source);
                 if (source.texture.masked) {
                     ImportTextureMask(SHADER_FIRST_MASK_TEXTURE + i, tile, source);
@@ -1876,6 +1886,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                 if (source.texture.blended) {
                     ImportTexture(SHADER_FIRST_REPLACEMENT_TEXTURE + i, tile, true, &source);
                 }
+                LUS_RENDER_DIAG_STAGE(RenderDiagStage::InterpTextureImport, RenderDiagPhase::Return,
+                                      (int64_t)tile, (int64_t)source.texture.size_bytes);
                 mRdp->textures_changed[i] = false;
                 mLastSourceKey[i] = source.key;
                 mLastSourceValid[i] = source.found;
@@ -4860,6 +4872,7 @@ static void gfx_step() {
 #if defined(LUS_ENABLE_RENDER_DIAGNOSTICS) && LUS_ENABLE_RENDER_DIAGNOSTICS
     static uint32_t renderDiagStepNo = 0;
     ++renderDiagStepNo;
+    LUS_RENDER_DIAG_COUNT(Fast::RenderDiagCounter::InterpCommands);
     LUS_RENDER_DIAG_INTERP_TRACE("step n=%u ptr=%p op=0x%02x depth=%zu w0=%08x w1=%08x",
                              (unsigned)renderDiagStepNo, (const void*)cmd, (unsigned)(uint8_t)opcode,
                              g_exec_stack.cmd_stack.size(),
@@ -5198,7 +5211,22 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
             g_exec_stack.gfx_path.pop_back();
         }
         LUS_RENDER_DIAG_INTERP_TRACE("run_step_call depth=%zu", g_exec_stack.cmd_stack.size());
+#if defined(LUS_ENABLE_RENDER_DIAGNOSTICS) && LUS_ENABLE_RENDER_DIAGNOSTICS
+        const bool renderDiagCommandStage = Fast::RenderDiagDetailEnabled();
+        if (renderDiagCommandStage) {
+            LUS_RENDER_DIAG_STAGE(RenderDiagStage::InterpCommand, RenderDiagPhase::Enter,
+                                  (int64_t)(uint64_t)cmd->words.w0,
+                                  (int64_t)(uint64_t)cmd->words.w1);
+        }
+#endif
         gfx_step();
+#if defined(LUS_ENABLE_RENDER_DIAGNOSTICS) && LUS_ENABLE_RENDER_DIAGNOSTICS
+        if (renderDiagCommandStage) {
+            LUS_RENDER_DIAG_STAGE(RenderDiagStage::InterpCommand, RenderDiagPhase::Return,
+                                  (int64_t)(uint64_t)cmd->words.w0,
+                                  (int64_t)(uint64_t)cmd->words.w1);
+        }
+#endif
         LUS_RENDER_DIAG_INTERP_TRACE("run_step_done depth=%zu", g_exec_stack.cmd_stack.size());
     }
 

@@ -43,6 +43,8 @@ enum class RenderDiagStage : uint32_t {
     InterpStartFrame = 80,
     InterpRun = 81,
     InterpEndFrame = 82,
+    InterpCommand = 83,
+    InterpTextureImport = 84,
     DekoStartFrame = 90,
     DekoFenceWait = 91,
     DekoAcquire = 92,
@@ -57,6 +59,10 @@ enum class RenderDiagStage : uint32_t {
     DekoReadbackWait = 101,
     DekoTexWriteWait = 102,
     DekoScreenshotWait = 103,
+    DekoTextureUpload = 104,
+    DekoDeferred = 105,
+    DekoSwapchain = 106,
+    DekoWaitIdle = 107,
     ShaderWait = 110,
     ShaderIdleWait = 111,
     ShaderCompile = 112,
@@ -68,6 +74,29 @@ enum class RenderDiagStage : uint32_t {
     SdlSwapBegin = 121,
     SdlPacing = 122,
     SdlPacingSleep = 123,
+};
+
+// Bounded, cumulative operation counters for diagnosing which renderer stage
+// is active and how much work has been submitted. Values wrap modulo 2^64.
+enum class RenderDiagCounter : uint32_t {
+    InterpCommands = 0,
+    InterpTrisSubmitted,
+    InterpTrisCulled,
+    InterpTrisClipRejected,
+    InterpVboFlushes,
+    InterpTextureImports,
+    InterpShaderProgramCreates,
+    ShaderWaits,
+    ShaderCompiles,
+    ShaderCompileFailures,
+    DekoDraws,
+    DekoDrawsSkipped,
+    DekoDrawTris,
+    DekoTextureUploads,
+    DekoFlushAndWaits,
+    DekoDeferredFrees,
+    DekoQueueErrors,
+    Count,
 };
 
 struct RenderDiagCallbacks {
@@ -88,13 +117,26 @@ void SetRenderDiagnostics(const RenderDiagCallbacks* callbacks);
 void SetRenderDiagChannelEnabled(RenderDiagChannel channel, bool enabled);
 bool IsRenderDiagChannelEnabled(RenderDiagChannel channel);
 
+// High-frequency per-command stages (InterpCommand) are only emitted while
+// detail mode is enabled. A consumer can turn detail mode on for a bounded
+// late-stage window and off again afterward.
+void RenderDiagSetDetailEnabled(bool enabled);
+bool RenderDiagDetailEnabled();
+
 #if defined(LUS_ENABLE_RENDER_DIAGNOSTICS) && LUS_ENABLE_RENDER_DIAGNOSTICS
 void RenderDiagTraceMessage(RenderDiagChannel channel, const char* fmt, ...);
 void RenderDiagStageEvent(RenderDiagStage stage, RenderDiagPhase phase, int64_t v0, int64_t v1);
+void RenderDiagAddCounter(RenderDiagCounter counter, uint64_t delta);
+uint64_t RenderDiagGetCounter(RenderDiagCounter counter);
+uint32_t RenderDiagGetTraceDropped(RenderDiagChannel channel);
 
 #define LUS_RENDER_DIAG_TRACE(channel, ...) ::Fast::RenderDiagTraceMessage((channel), __VA_ARGS__)
 #define LUS_RENDER_DIAG_STAGE(stage, phase, v0, v1) \
     ::Fast::RenderDiagStageEvent((stage), (phase), (int64_t)(v0), (int64_t)(v1))
+#define LUS_RENDER_DIAG_ADD_COUNTER(counter, delta) \
+    ::Fast::RenderDiagAddCounter((counter), (uint64_t)(delta))
+#define LUS_RENDER_DIAG_COUNT(counter) \
+    LUS_RENDER_DIAG_ADD_COUNTER((counter), 1)
 #define LUS_RENDER_DIAG_SHADER_TRACE(...) \
     LUS_RENDER_DIAG_TRACE(::Fast::RenderDiagChannel::Shader, __VA_ARGS__)
 #define LUS_RENDER_DIAG_INTERP_TRACE(...) \
@@ -110,8 +152,21 @@ inline void SetRenderDiagChannelEnabled(RenderDiagChannel, bool) {}
 inline bool IsRenderDiagChannelEnabled(RenderDiagChannel) {
     return false;
 }
+inline void RenderDiagSetDetailEnabled(bool) {}
+inline bool RenderDiagDetailEnabled() {
+    return false;
+}
+inline void RenderDiagAddCounter(RenderDiagCounter, uint64_t) {}
+inline uint64_t RenderDiagGetCounter(RenderDiagCounter) {
+    return 0;
+}
+inline uint32_t RenderDiagGetTraceDropped(RenderDiagChannel) {
+    return 0;
+}
 #define LUS_RENDER_DIAG_TRACE(channel, ...) ((void)0)
 #define LUS_RENDER_DIAG_STAGE(stage, phase, v0, v1) ((void)0)
+#define LUS_RENDER_DIAG_ADD_COUNTER(counter, delta) ((void)0)
+#define LUS_RENDER_DIAG_COUNT(counter) ((void)0)
 #define LUS_RENDER_DIAG_SHADER_TRACE(...) ((void)0)
 #define LUS_RENDER_DIAG_INTERP_TRACE(...) ((void)0)
 #define LUS_RENDER_DIAG_BACKEND_TRACE(...) ((void)0)

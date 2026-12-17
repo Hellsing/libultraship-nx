@@ -11,6 +11,9 @@ std::atomic_flag g_lock = ATOMIC_FLAG_INIT;
 RenderDiagCallbacks g_callbacks{};
 std::atomic<uint32_t> g_channelMask{(1u << static_cast<uint32_t>(RenderDiagChannel::Count)) - 1u};
 std::atomic<uint32_t> g_traceCounts[static_cast<uint32_t>(RenderDiagChannel::Count)]{};
+std::atomic<uint32_t> g_traceDropped[static_cast<uint32_t>(RenderDiagChannel::Count)]{};
+std::atomic<uint64_t> g_counters[static_cast<uint32_t>(RenderDiagCounter::Count)]{};
+std::atomic<bool> g_detailEnabled{false};
 
 void Lock() {
     while (g_lock.test_and_set(std::memory_order_acquire)) {
@@ -62,7 +65,46 @@ void SetRenderDiagnostics(const RenderDiagCallbacks* callbacks) {
     for (auto& count : g_traceCounts) {
         count.store(0, std::memory_order_relaxed);
     }
+    for (auto& dropped : g_traceDropped) {
+        dropped.store(0, std::memory_order_relaxed);
+    }
+    for (auto& counter : g_counters) {
+        counter.store(0, std::memory_order_relaxed);
+    }
+    g_detailEnabled.store(false, std::memory_order_relaxed);
     Unlock();
+}
+
+void RenderDiagSetDetailEnabled(bool enabled) {
+    g_detailEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool RenderDiagDetailEnabled() {
+    return g_detailEnabled.load(std::memory_order_relaxed);
+}
+
+void RenderDiagAddCounter(RenderDiagCounter counter, uint64_t delta) {
+    const uint32_t index = static_cast<uint32_t>(counter);
+    if (index >= static_cast<uint32_t>(RenderDiagCounter::Count)) {
+        return;
+    }
+    g_counters[index].fetch_add(delta, std::memory_order_relaxed);
+}
+
+uint64_t RenderDiagGetCounter(RenderDiagCounter counter) {
+    const uint32_t index = static_cast<uint32_t>(counter);
+    if (index >= static_cast<uint32_t>(RenderDiagCounter::Count)) {
+        return 0;
+    }
+    return g_counters[index].load(std::memory_order_relaxed);
+}
+
+uint32_t RenderDiagGetTraceDropped(RenderDiagChannel channel) {
+    const uint32_t index = static_cast<uint32_t>(channel);
+    if (index >= static_cast<uint32_t>(RenderDiagChannel::Count)) {
+        return 0;
+    }
+    return g_traceDropped[index].load(std::memory_order_relaxed);
 }
 
 void SetRenderDiagChannelEnabled(RenderDiagChannel channel, bool enabled) {
@@ -90,6 +132,10 @@ void RenderDiagTraceMessage(RenderDiagChannel channel, const char* fmt, ...) {
         return;
     }
     if (!TryConsumeTraceBudget(channel)) {
+        const uint32_t index = static_cast<uint32_t>(channel);
+        if (index < static_cast<uint32_t>(RenderDiagChannel::Count)) {
+            g_traceDropped[index].fetch_add(1, std::memory_order_relaxed);
+        }
         return;
     }
     char message[512];
