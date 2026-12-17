@@ -24,6 +24,9 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #ifndef LUS_RENDER_SEMANTICS_LEGACY_CONTROL
 #include "fast/n64_rdp.h"
@@ -53,6 +56,53 @@ bool Approx(float a, float b, float eps = 1.0e-7f) {
 bool Contains(const std::string& text, const char* needle) {
     return text.find(needle) != std::string::npos;
 }
+
+// Captures stderr from GenerateColorCombiner so the regression can assert
+// that no "Unsupported ccmux" warning is emitted.
+class StderrCapture {
+  public:
+    StderrCapture() {
+#if !defined(_WIN32)
+        std::fflush(stderr);
+        saved_fd_ = dup(STDERR_FILENO);
+        tmp_ = std::tmpfile();
+        if (tmp_ != nullptr) {
+            dup2(fileno(tmp_), STDERR_FILENO);
+        }
+#endif
+    }
+    ~StderrCapture() { Restore(); }
+    std::string Finish() {
+        Restore();
+        if (tmp_ == nullptr) {
+            return {};
+        }
+        std::string data;
+        char buf[512];
+        std::rewind(tmp_);
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), tmp_)) > 0) {
+            data.append(buf, n);
+        }
+        std::fclose(tmp_);
+        tmp_ = nullptr;
+        return data;
+    }
+
+  private:
+    void Restore() {
+#if !defined(_WIN32)
+        if (saved_fd_ >= 0) {
+            std::fflush(stderr);
+            dup2(saved_fd_, STDERR_FILENO);
+            close(saved_fd_);
+            saved_fd_ = -1;
+        }
+#endif
+    }
+    int saved_fd_ = -1;
+    FILE* tmp_ = nullptr;
+};
 
 prism::ContextTypes* HostAppendFormula(prism::ContextTypes*, prism::ContextTypes*,
                                        prism::ContextTypes*, prism::ContextTypes*,
@@ -427,6 +477,342 @@ uint64_t CombineMode(uint32_t rgb0, uint32_t alpha0, uint32_t rgb1, uint32_t alp
 
 uint32_t CombinerNibble(uint64_t shader_id0, int cycle, int channel, int slot) {
     return static_cast<uint32_t>((shader_id0 >> (cycle * 32 + channel * 16 + slot * 4)) & 0xf);
+}
+
+// 4-bit shader slot token for G_CCMUX_COMBINED_ALPHA. The pre-fix SDK does
+// not define this enum entry (the next free 4-bit value after SHADER_NOISE is
+// 15), so the literal keeps this RED regression compilable before the fix.
+constexpr uint32_t kCombinedAlphaShaderToken = 15;
+
+FeatureSet FeaturesFromCC(const CCFeatures& cc) {
+    FeatureSet f;
+    std::memcpy(f.c, cc.c, sizeof(f.c));
+    f.opt_alpha = cc.opt_alpha;
+    f.opt_fog = cc.opt_fog;
+    f.opt_texture_edge = cc.opt_texture_edge;
+    f.opt_noise = cc.opt_noise;
+    f.opt_2cyc = cc.opt_2cyc;
+    f.opt_alpha_threshold = cc.opt_alpha_threshold;
+    f.opt_invisible = cc.opt_invisible;
+    f.opt_grayscale = cc.opt_grayscale;
+    f.opt_prim_depth = cc.opt_prim_depth;
+    f.opt_blend = cc.opt_blend;
+    f.usedTextures[0] = cc.usedTextures[0];
+    f.usedTextures[1] = cc.usedTextures[1];
+    f.used_masks[0] = cc.used_masks[0];
+    f.used_masks[1] = cc.used_masks[1];
+    f.used_blend[0] = cc.used_blend[0];
+    f.used_blend[1] = cc.used_blend[1];
+    f.clamp[0][0] = cc.clamp[0][0];
+    f.clamp[0][1] = cc.clamp[0][1];
+    f.clamp[1][0] = cc.clamp[1][0];
+    f.clamp[1][1] = cc.clamp[1][1];
+    f.numInputs = cc.numInputs;
+    std::memcpy(f.do_single, cc.do_single, sizeof(f.do_single));
+    std::memcpy(f.do_multiply, cc.do_multiply, sizeof(f.do_multiply));
+    std::memcpy(f.do_mix, cc.do_mix, sizeof(f.do_mix));
+    std::memcpy(f.color_alpha_same, cc.color_alpha_same, sizeof(f.color_alpha_same));
+    return f;
+}
+
+void TestWorldCellCombinerInputs(const std::string& shader_root) {
+    // Exact two-cycle translucent world-cell combiners from overlay2_7558F0.c
+    // (vtxFlags 0x10 and 0x200):
+    //   cycle0 RGB: TEXEL1, TEXEL0, SHADE_ALPHA, TEXEL0
+    //   cycle1 RGB: PRIMITIVE, SHADE, COMBINED, SHADE
+    const uint64_t comb_0x10 = CombineMode(
+        ColorComb(G_CCMUX_TEXEL1, G_CCMUX_TEXEL0, G_CCMUX_SHADE_ALPHA, G_CCMUX_TEXEL0),
+        AlphaComb(0, 0, 0, G_ACMUX_PRIMITIVE),
+        ColorComb(G_CCMUX_PRIMITIVE, G_CCMUX_SHADE, G_CCMUX_COMBINED, G_CCMUX_SHADE),
+        AlphaComb(0, 0, 0, G_ACMUX_PRIMITIVE));
+    const uint64_t comb_0x200 = CombineMode(
+        ColorComb(G_CCMUX_TEXEL1, G_CCMUX_TEXEL0, G_CCMUX_SHADE_ALPHA, G_CCMUX_TEXEL0),
+        AlphaComb(G_ACMUX_TEXEL1, G_ACMUX_PRIMITIVE, G_ACMUX_SHADE, G_ACMUX_PRIMITIVE),
+        ColorComb(G_CCMUX_PRIMITIVE, G_CCMUX_SHADE, G_CCMUX_COMBINED, G_CCMUX_SHADE),
+        AlphaComb(0, 0, 0, G_ACMUX_COMBINED));
+
+    for (int variant = 0; variant < 2; ++variant) {
+        const char* label = variant == 0 ? "world-cell 0x10 combiner" : "world-cell 0x200 combiner";
+        const uint64_t mode = variant == 0 ? comb_0x10 : comb_0x200;
+        ColorCombinerKey key{ mode, SHADER_OPT(_2CYC) | SHADER_OPT(ALPHA), 0 };
+        std::string err;
+        Fast::ColorCombinerGeneration gen = {};
+        {
+            StderrCapture capture;
+            gen = Fast::GenerateColorCombiner(key);
+            err = capture.Finish();
+        }
+        if (!err.empty()) {
+            std::fprintf(stderr, "%s: captured stderr: %s", label, err.c_str());
+        }
+        char msg[256];
+        auto check = [&](bool condition, const char* what) {
+            std::snprintf(msg, sizeof(msg), "%s: %s", label, what);
+            Check(condition, msg);
+        };
+        check(err.find("Unsupported ccmux") == std::string::npos,
+              "no Unsupported ccmux warning");
+        check(CombinerNibble(gen.shader_id0, 0, 0, 0) == SHADER_TEXEL1, "cycle0 RGB A is TEXEL1");
+        check(CombinerNibble(gen.shader_id0, 0, 0, 1) == SHADER_TEXEL0, "cycle0 RGB B is TEXEL0");
+        check(CombinerNibble(gen.shader_id0, 0, 0, 2) == SHADER_INPUT_1,
+              "cycle0 RGB C is SHADE_ALPHA input");
+        check(CombinerNibble(gen.shader_id0, 0, 0, 3) == SHADER_TEXEL0, "cycle0 RGB D is TEXEL0");
+        check(gen.shader_input_mapping[0][0] == G_CCMUX_SHADE_ALPHA,
+              "cycle0 input slot 1 packs SHADE_ALPHA");
+        check(CombinerNibble(gen.shader_id0, 1, 0, 0) == SHADER_INPUT_2,
+              "cycle1 RGB A is PRIMITIVE input");
+        check(CombinerNibble(gen.shader_id0, 1, 0, 1) == SHADER_INPUT_3, "cycle1 RGB B is SHADE input");
+        check(CombinerNibble(gen.shader_id0, 1, 0, 2) == SHADER_COMBINED, "cycle1 RGB C is COMBINED");
+        check(CombinerNibble(gen.shader_id0, 1, 0, 3) == SHADER_INPUT_3,
+              "cycle1 RGB D reuses SHADE input");
+        check(gen.shader_input_mapping[0][1] == G_CCMUX_PRIMITIVE,
+              "cycle1 input slot 2 packs PRIMITIVE");
+        check(gen.shader_input_mapping[0][2] == G_CCMUX_SHADE, "cycle1 input slot 3 packs SHADE");
+        if (variant == 0) {
+            check(CombinerNibble(gen.shader_id0, 0, 1, 3) == SHADER_INPUT_1,
+                  "cycle0 alpha D is PRIMITIVE input");
+            check(CombinerNibble(gen.shader_id0, 1, 1, 3) == SHADER_INPUT_1,
+                  "cycle1 alpha D is PRIMITIVE input");
+            check(gen.shader_input_mapping[1][0] == G_ACMUX_PRIMITIVE,
+                  "alpha input slot 1 packs PRIMITIVE");
+        } else {
+            check(CombinerNibble(gen.shader_id0, 0, 1, 0) == SHADER_TEXEL1, "cycle0 alpha A is TEXEL1");
+            check(CombinerNibble(gen.shader_id0, 0, 1, 1) == SHADER_INPUT_1,
+                  "cycle0 alpha B is PRIMITIVE input");
+            check(CombinerNibble(gen.shader_id0, 0, 1, 2) == SHADER_INPUT_2,
+                  "cycle0 alpha C is SHADE input");
+            check(CombinerNibble(gen.shader_id0, 0, 1, 3) == SHADER_INPUT_1,
+                  "cycle0 alpha D reuses PRIMITIVE input");
+            check(CombinerNibble(gen.shader_id0, 1, 1, 3) == SHADER_COMBINED,
+                  "cycle1 alpha D is COMBINED");
+            check(gen.shader_input_mapping[1][0] == G_ACMUX_PRIMITIVE &&
+                      gen.shader_input_mapping[1][1] == G_ACMUX_SHADE,
+                  "alpha input slots 1/2 pack PRIMITIVE/SHADE");
+        }
+        CCFeatures features{};
+        gfx_cc_get_features(gen.shader_id0, gen.shader_id1, &features);
+        check(features.numInputs == 3, "features derive 3 shader inputs");
+        check(features.usedTextures[0] && features.usedTextures[1], "features use both textures");
+        check(features.opt_alpha && features.opt_2cyc, "features keep alpha and 2-cycle options");
+        check(features.c[0][0][2] == SHADER_INPUT_1, "features expose SHADE_ALPHA cycle0 C slot");
+        FeatureSet f = FeaturesFromCC(features);
+        for (Platform platform : { Platform::Deko3d, Platform::OpenGL, Platform::DirectX, Platform::Metal }) {
+            std::string out;
+            check(ProcessTemplate(TemplatePath(shader_root, platform), f, false, &out),
+                  "world-cell template processes");
+            if (platform == Platform::Deko3d) {
+                check(Contains(out, "vec4 texel;") && Contains(out, "in vec4 vInput1;"),
+                      "world-cell deko3d shader uses vec4 texel and vec4 alpha input");
+            }
+        }
+    }
+}
+
+void TestCombinedAlphaSlotSemantics(const std::string& shader_root) {
+    // cycle0 alpha = TEXEL0.a; cycle1 RGB = (TEXEL1 - COMBINED) * COMBINED_ALPHA + TEXEL0.
+    // The raw C-slot value 7 is COMBINED_ALPHA, not NOISE (NOISE is A/B/D slot 7;
+    // B-slot 7 is K4 and D-slot 7 is zero per RDP slot decoding).
+    const uint64_t combined_alpha_mode = CombineMode(
+        ColorComb(0, 0, 0, G_CCMUX_TEXEL0),
+        AlphaComb(0, 0, 0, G_ACMUX_TEXEL0),
+        ColorComb(G_CCMUX_TEXEL1, G_CCMUX_COMBINED, G_CCMUX_COMBINED_ALPHA, G_CCMUX_TEXEL0),
+        AlphaComb(0, 0, 0, G_ACMUX_1));
+    {
+        ColorCombinerKey key{ combined_alpha_mode, SHADER_OPT(_2CYC), 0 };
+        std::string err;
+        Fast::ColorCombinerGeneration gen = {};
+        {
+            StderrCapture capture;
+            gen = Fast::GenerateColorCombiner(key);
+            err = capture.Finish();
+        }
+        Check(err.find("Unsupported ccmux") == std::string::npos,
+              "COMBINED_ALPHA generates no unsupported ccmux warning");
+        Check(CombinerNibble(gen.shader_id0, 1, 0, 0) == SHADER_TEXEL1,
+              "COMBINED_ALPHA combiner cycle1 RGB A is TEXEL1");
+        Check(CombinerNibble(gen.shader_id0, 1, 0, 1) == SHADER_COMBINED,
+              "COMBINED_ALPHA combiner cycle1 RGB B is COMBINED");
+        Check(CombinerNibble(gen.shader_id0, 1, 0, 2) == kCombinedAlphaShaderToken,
+              "cycle1 RGB C slot value 7 maps to COMBINED_ALPHA token 15, not NOISE");
+        Check(CombinerNibble(gen.shader_id0, 1, 0, 2) != SHADER_NOISE,
+              "COMBINED_ALPHA is distinguished from NOISE");
+        Check(CombinerNibble(gen.shader_id0, 1, 0, 3) == SHADER_TEXEL0,
+              "COMBINED_ALPHA combiner cycle1 RGB D is TEXEL0");
+        Check(CombinerNibble(gen.shader_id0, 0, 1, 3) == SHADER_TEXEL0,
+              "cycle0 alpha is preserved for cycle1 COMBINED_ALPHA");
+        Check((gen.shader_id1 & SHADER_OPT(ALPHA)) != 0,
+              "COMBINED_ALPHA forces alpha computation when options omit ALPHA");
+        CCFeatures features{};
+        gfx_cc_get_features(gen.shader_id0, gen.shader_id1, &features);
+        Check(features.opt_alpha && features.opt_2cyc,
+              "COMBINED_ALPHA features enable alpha and 2-cycle paths");
+        Check(features.c[1][0][2] == kCombinedAlphaShaderToken,
+              "COMBINED_ALPHA token survives gfx_cc_get_features");
+        Check(!features.color_alpha_same[1],
+              "COMBINED_ALPHA RGB differs from alpha combiner");
+        FeatureSet f = FeaturesFromCC(features);
+        for (Platform platform : { Platform::Deko3d, Platform::OpenGL, Platform::DirectX, Platform::Metal }) {
+            std::string out;
+            Check(ProcessTemplate(TemplatePath(shader_root, platform), f, false, &out),
+                  "COMBINED_ALPHA template processes");
+            const bool glsl = platform == Platform::Deko3d || platform == Platform::OpenGL;
+            Check(Contains(out, glsl ? "vec4 texel;" : "float4 texel;"),
+                  "COMBINED_ALPHA enables the vec4/float4 alpha texel path");
+        }
+    }
+
+    // Negative control: A-slot 7 remains NOISE and does not force alpha.
+    {
+        const uint64_t noise_mode = CombineMode(
+            ColorComb(G_CCMUX_NOISE, G_CCMUX_TEXEL0, G_CCMUX_TEXEL0, G_CCMUX_TEXEL0),
+            AlphaComb(0, 0, 0, G_ACMUX_1), 0, 0);
+        ColorCombinerKey key{ noise_mode, 0, 0 };
+        std::string err;
+        Fast::ColorCombinerGeneration gen = {};
+        {
+            StderrCapture capture;
+            gen = Fast::GenerateColorCombiner(key);
+            err = capture.Finish();
+        }
+        Check(err.find("Unsupported ccmux") == std::string::npos,
+              "A-slot NOISE control has no unsupported ccmux warning");
+        Check(CombinerNibble(gen.shader_id0, 0, 0, 0) == SHADER_NOISE,
+              "A-slot value 7 remains NOISE");
+        Check((gen.shader_id1 & SHADER_OPT(ALPHA)) == 0,
+              "A-slot NOISE does not force alpha computation");
+        CCFeatures features{};
+        gfx_cc_get_features(gen.shader_id0, gen.shader_id1, &features);
+        Check(!features.opt_alpha, "A-slot NOISE features keep alpha off");
+    }
+
+    // Negative control: B-slot 7 remains K4 (CONVERT_K4 input).
+    {
+        const uint64_t k4_mode = CombineMode(
+            ColorComb(G_CCMUX_TEXEL0, G_CCMUX_K4, G_CCMUX_TEXEL0, G_CCMUX_TEXEL0),
+            AlphaComb(0, 0, 0, G_ACMUX_1), 0, 0);
+        ColorCombinerKey key{ k4_mode, 0, 0 };
+        std::string err;
+        Fast::ColorCombinerGeneration gen = {};
+        {
+            StderrCapture capture;
+            gen = Fast::GenerateColorCombiner(key);
+            err = capture.Finish();
+        }
+        Check(err.find("Unsupported ccmux") == std::string::npos,
+              "B-slot K4 control has no unsupported ccmux warning");
+        Check(gen.shader_input_mapping[0][0] == G_CCMUX_CONVERT_K4,
+              "B-slot value 7 maps to K4/CONVERT_K4 input");
+        Check(CombinerNibble(gen.shader_id0, 0, 0, 1) == SHADER_INPUT_1,
+              "B-slot K4 uses shader input slot 1");
+    }
+
+    // Cycle-0 C-slot 7 has no previous cycle alpha available (RDP initializes
+    // combined alpha to 0), and must not alias NOISE or force alpha either.
+    {
+        const uint64_t cycle0_combined_mode = CombineMode(
+            ColorComb(G_CCMUX_TEXEL1, G_CCMUX_TEXEL0, G_CCMUX_COMBINED_ALPHA, G_CCMUX_TEXEL0),
+            AlphaComb(0, 0, 0, G_ACMUX_TEXEL0), 0, 0);
+        ColorCombinerKey key{ cycle0_combined_mode, 0, 0 };
+        std::string err;
+        Fast::ColorCombinerGeneration gen = {};
+        {
+            StderrCapture capture;
+            gen = Fast::GenerateColorCombiner(key);
+            err = capture.Finish();
+        }
+        Check(err.find("Unsupported ccmux") == std::string::npos,
+              "cycle0 COMBINED_ALPHA control has no unsupported ccmux warning");
+        Check(CombinerNibble(gen.shader_id0, 0, 0, 2) == SHADER_0,
+              "cycle0 C-slot COMBINED_ALPHA resolves to 0, not NOISE");
+        Check((gen.shader_id1 & SHADER_OPT(ALPHA)) == 0,
+              "cycle0 COMBINED_ALPHA does not force alpha computation");
+    }
+}
+
+void TestCombinerOverloadedSlots() {
+    // A/D slot 6 is ONE; C slot 6 is SCALE; D slot 7 is ZERO.
+    {
+        const uint64_t scale_mode = CombineMode(
+            ColorComb(G_CCMUX_1, G_CCMUX_TEXEL0, G_CCMUX_SCALE, G_CCMUX_NOISE),
+            AlphaComb(0, 0, 0, G_ACMUX_1), 0, 0);
+        ColorCombinerKey key{ scale_mode, 0, 0 };
+        std::string err;
+        Fast::ColorCombinerGeneration gen = {};
+        {
+            StderrCapture capture;
+            gen = Fast::GenerateColorCombiner(key);
+            err = capture.Finish();
+        }
+        Check(err.find("Unsupported ccmux") == std::string::npos,
+              "overloaded slot control has no unsupported ccmux warning");
+        Check(CombinerNibble(gen.shader_id0, 0, 0, 0) == SHADER_1, "A-slot 6 remains ONE");
+        Check(CombinerNibble(gen.shader_id0, 0, 0, 1) == SHADER_TEXEL0, "B-slot TEXEL0 unchanged");
+        Check(CombinerNibble(gen.shader_id0, 0, 0, 2) == SHADER_INPUT_1, "C-slot SCALE uses input");
+        Check(gen.shader_input_mapping[0][0] == G_CCMUX_KEY_SCALE, "C-slot 6 maps to SCALE");
+        Check(CombinerNibble(gen.shader_id0, 0, 0, 3) == SHADER_0, "D-slot 7 maps to ZERO");
+    }
+    // C slot 15 is K5; C slot 11 is SHADE_ALPHA input.
+    {
+        const uint64_t k5_mode = CombineMode(
+            ColorComb(G_CCMUX_SHADE, G_CCMUX_TEXEL0, G_CCMUX_K5, G_CCMUX_TEXEL0),
+            AlphaComb(0, 0, 0, G_ACMUX_1), 0, 0);
+        ColorCombinerKey key{ k5_mode, 0, 0 };
+        std::string err;
+        Fast::ColorCombinerGeneration gen = {};
+        {
+            StderrCapture capture;
+            gen = Fast::GenerateColorCombiner(key);
+            err = capture.Finish();
+        }
+        Check(err.find("Unsupported ccmux") == std::string::npos,
+              "K5 slot control has no unsupported ccmux warning");
+        Check(gen.shader_input_mapping[0][0] == G_CCMUX_SHADE, "SHADE packs input slot 1");
+        Check(gen.shader_input_mapping[0][1] == G_CCMUX_CONVERT_K5, "C-slot 15 maps to K5");
+        Check(CombinerNibble(gen.shader_id0, 0, 0, 0) == SHADER_INPUT_1, "SHADE uses slot 1 token");
+        Check(CombinerNibble(gen.shader_id0, 0, 0, 2) == SHADER_INPUT_2, "K5 uses slot 2 token");
+    }
+}
+
+void TestCombinerMaxInputCapacity() {
+    // The RDP can address at most 7 distinct input-mappable colour sources
+    // across two cycles (3 common A/D sources, 2 B-slot extras, 2 C-slot extras).
+    // Use every slot to assert the shader_input_mapping[2][7] capacity boundary
+    // and SHADE_ALPHA participation without out-of-bounds writes.
+    const uint64_t mode = CombineMode(
+        ColorComb(G_CCMUX_PRIMITIVE, G_CCMUX_CENTER, G_CCMUX_SHADE_ALPHA, G_CCMUX_SHADE),
+        AlphaComb(0, 0, 0, G_ACMUX_SHADE),
+        ColorComb(G_CCMUX_ENVIRONMENT, G_CCMUX_K4, G_CCMUX_LOD_FRACTION, G_CCMUX_PRIMITIVE),
+        AlphaComb(0, 0, 0, G_ACMUX_SHADE));
+    ColorCombinerKey key{ mode, SHADER_OPT(_2CYC) | SHADER_OPT(ALPHA), 0 };
+    std::string err;
+    Fast::ColorCombinerGeneration gen = {};
+    {
+        StderrCapture capture;
+        gen = Fast::GenerateColorCombiner(key);
+        err = capture.Finish();
+    }
+    Check(err.find("Unsupported ccmux") == std::string::npos,
+          "7-input combiner has no unsupported ccmux warning");
+    const uint32_t expected_cycle0[4] = { SHADER_INPUT_1, SHADER_INPUT_2, SHADER_INPUT_3, SHADER_INPUT_4 };
+    const uint32_t expected_cycle1[4] = { SHADER_INPUT_5, SHADER_INPUT_6, SHADER_INPUT_7, SHADER_INPUT_1 };
+    const uint8_t expected_mapping[7] = {
+        G_CCMUX_PRIMITIVE, G_CCMUX_KEY_CENTER, G_CCMUX_SHADE_ALPHA, G_CCMUX_SHADE,
+        G_CCMUX_ENVIRONMENT, G_CCMUX_CONVERT_K4, G_CCMUX_LOD_FRACTION,
+    };
+    for (int slot = 0; slot < 4; ++slot) {
+        Check(CombinerNibble(gen.shader_id0, 0, 0, slot) == expected_cycle0[slot],
+              "7-input combiner cycle0 slot mapping");
+        Check(CombinerNibble(gen.shader_id0, 1, 0, slot) == expected_cycle1[slot],
+              "7-input combiner cycle1 slot mapping");
+    }
+    for (int slot = 0; slot < 7; ++slot) {
+        Check(gen.shader_input_mapping[0][slot] == expected_mapping[slot],
+              "7-input combiner input mapping table");
+    }
+    CCFeatures features{};
+    gfx_cc_get_features(gen.shader_id0, gen.shader_id1, &features);
+    Check(features.numInputs == 7, "7-input combiner derives numInputs=7");
+    Check(gen.shader_input_mapping[1][0] == G_ACMUX_SHADE, "alpha input mapping shares slot 1");
 }
 
 void TestFirstCycleAlphaPreservation() {
@@ -984,6 +1370,10 @@ int main(int argc, char** argv) {
     }
 
     TestFirstCycleAlphaPreservation();
+    TestWorldCellCombinerInputs(shader_root);
+    TestCombinedAlphaSlotSemantics(shader_root);
+    TestCombinerOverloadedSlots();
+    TestCombinerMaxInputCapacity();
     TestTwoCycleAlphaCompareReference(shader_root);
     TestAlphaDitherRandomThreshold(shader_root);
     TestCoverageDoesNotForceAlphaCompare(shader_root);

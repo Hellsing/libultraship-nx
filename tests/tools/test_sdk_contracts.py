@@ -64,6 +64,28 @@ class SdkContractTests(unittest.TestCase):
         for text in (dx, metal, ogl, deko):
             self.assertIn("SetAlphaThreshold", text)
 
+    def test_combiner_alpha_mux_and_slot_semantics_contract(self):
+        header = read("include/fast/combiner_generation.h")
+        self.assertIn("SHADER_COMBINED_ALPHA", header)
+        generation = read("src/fast/combiner_generation.cpp")
+        for needle in ("case G_CCMUX_SHADE_ALPHA:", "SHADER_COMBINED_ALPHA",
+                       "nextInputNumber > SHADER_INPUT_7"):
+            self.assertIn(needle, generation)
+        interp = read("src/fast/interpreter.cpp")
+        self.assertIn("case G_CCMUX_SHADE_ALPHA:", interp)
+        start = interp.index("case G_CCMUX_SHADE_ALPHA:")
+        self.assertIn("v_arr[i]->color.a", interp[start:start + 260])
+        backends = {
+            "src/fast/backends/gfx_opengl.cpp": "texel.a",
+            "src/fast/backends/gfx_direct3d11.cpp": "texel.a",
+            "src/fast/backends/gfx_metal_shader.cpp": "texel.w",
+        }
+        for rel, component in backends.items():
+            text = read(rel)
+            self.assertIn("case SHADER_COMBINED_ALPHA:", text, rel)
+            case_start = text.index("case SHADER_COMBINED_ALPHA:")
+            self.assertIn(component, text[case_start:case_start + 400], rel)
+
     def test_templates_use_captured_alpha_for_dynamic_threshold(self):
         expected = {
             "src/fast/shaders/deko3d/default.shader.glsl":
