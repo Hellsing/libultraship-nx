@@ -149,9 +149,21 @@ struct LoadedTexture {
     bool blended = false;
 };
 
+// Non-owning scalar view of a resolved payload; raw_tex_metadata points into
+// the RDP region table, which stays alive and unmodified for the draw.
+struct LoadedTextureView {
+    const uint8_t* addr = nullptr;
+    uint32_t orig_size_bytes = 0;
+    uint32_t size_bytes = 0;
+    uint32_t full_image_line_size_bytes = 0;
+    uint32_t line_size_bytes = 0;
+    uint32_t tex_flags = 0;
+    const RawTexMetadata* raw_tex_metadata = nullptr;
+    bool masked = false;
+    bool blended = false;
+};
+
 // A texture source resolved once per tile before any format import runs.
-// `lookup_texture` is used for cache keys and framebuffer-mirror checks;
-// `texture` is the payload the format import helpers decode.
 struct ResolvedTextureSource {
     bool found = false;
     uint8_t resolution = 0; // 0=covering/exact, 1=same-slot fallback, 2=other-slot fallback
@@ -159,8 +171,8 @@ struct ResolvedTextureSource {
     bool interior_level = false;
     uint32_t level_offset_bytes = 0;
     uint32_t fallback_line_size_bytes = 0;
-    LoadedTexture lookup_texture{};
-    LoadedTexture texture{};
+    LoadedTextureView texture{};
+    N64TmemSourceKey key{};
 };
 
 #define MAX_LIGHTS 32
@@ -491,6 +503,10 @@ class Interpreter {
     // 0 = previous tick, 1 = current tick. Set by the port before each
     // DrawAndRunGraphicsCommands call, like mInterpolationIndex.
     float mInterpolationT = 1.0f;
+
+    // Last imported source identity per shader texture slot.
+    N64TmemSourceKey mLastSourceKey[2]{};
+    bool mLastSourceValid[2]{ false, false };
 };
 
 void gfx_set_target_ucode(UcodeHandlers ucode);

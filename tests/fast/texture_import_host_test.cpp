@@ -96,22 +96,25 @@ View BuildView(const Fixture& fixture, const N64TmemTileConfig& tile, const N64T
                const uint8_t* chain) {
     View view{};
     view.fallback_line_bytes = tile.line_size_bytes;
-    if (!resolution.found || resolution.payload_region_index < 0 ||
-        resolution.payload_region_index >= N64_TMEM_MAX_LOADED_REGIONS) {
+    if (!resolution.found || resolution.region_index < 0 ||
+        resolution.region_index >= N64_TMEM_MAX_LOADED_REGIONS) {
         return view;
     }
-    const Payload& payload = fixture.payloads[resolution.payload_region_index];
-    view.addr = chain;
-    view.size_bytes = payload.size_bytes;
-    view.line_bytes = payload.line_bytes;
-    view.full_line_bytes = payload.full_line_bytes;
-    if (resolution.interior_level) {
-        view.addr = chain + resolution.level_offset_bytes;
-        view.size_bytes = resolution.layout.level_bytes;
-        view.line_bytes = resolution.layout.row_bytes;
-        view.full_line_bytes = resolution.layout.row_bytes;
-        view.fallback_line_bytes = resolution.layout.row_bytes;
-    }
+    const Payload& payload = fixture.payloads[resolution.region_index];
+    N64TmemViewPlanParams params{};
+    params.hd_scaled = false;
+    params.has_addr = true;
+    params.payload_size_bytes = payload.size_bytes;
+    params.payload_line_size_bytes = payload.line_bytes;
+    params.payload_full_line_size_bytes = payload.full_line_bytes;
+    params.payload_orig_size_bytes = payload.size_bytes;
+    params.tile_line_size_bytes = tile.line_size_bytes;
+    const N64TmemViewPlan plan = n64_tmem_make_view_plan(resolution, params);
+    view.addr = chain + (plan.apply_address_offset ? plan.level_offset_bytes : 0);
+    view.size_bytes = plan.size_bytes;
+    view.line_bytes = plan.line_size_bytes;
+    view.full_line_bytes = plan.full_image_line_size_bytes;
+    view.fallback_line_bytes = plan.fallback_line_size_bytes;
     return view;
 }
 
@@ -216,8 +219,6 @@ void TestWorldCellMipChainResolution() {
             Check(region.span_bytes == 2746, "chain tile resolves the 2746-byte chain span");
             Check(res.region_index == expected_chain, "chain region index matches load");
         }
-        Check(res.lookup_region_index == res.region_index, "lookup region matches resolved region");
-        Check(res.payload_region_index == res.region_index, "payload region matches resolved region (no slot loss)");
         Check(res.level_offset_bytes == level.offset, "chain level byte offset from TMEM word delta");
         Check(res.interior_level == (i != 0), "only nonzero TMEM offsets use interior level layout");
         Check(res.layout.width == level.width, "chain level width");
@@ -299,10 +300,8 @@ void TestFallbackPreservation() {
     Check(res.found, "empty tile slot falls back to the loaded slot");
     Check(res.resolution == 2, "other-slot fallback is classified");
     Check(res.region_index == loaded, "fallback resolves the loaded region");
-    Check(res.lookup_region_index == loaded, "fallback lookup region is the loaded region");
-    Check(res.payload_region_index == loaded, "fallback payload region preserves the loaded region");
-    Check(res.payload_region_index >= 0 && res.payload_region_index < N64_TMEM_MAX_LOADED_REGIONS &&
-              fixture.table.regions[res.payload_region_index].valid,
+    Check(res.region_index >= 0 && res.region_index < N64_TMEM_MAX_LOADED_REGIONS &&
+              fixture.table.regions[res.region_index].valid,
           "fallback payload region is valid");
     Check(res.level_offset_bytes == 0 && !res.interior_level, "fallback uses the whole loaded region");
 
@@ -315,8 +314,7 @@ void TestFallbackPreservation() {
     const N64TmemResolution own_res = n64_tmem_resolve_tile(own_fixture.table, own_tile);
     Check(own_res.found, "same-slot legacy fallback resolves");
     Check(own_res.resolution == 1, "same-slot fallback is classified separately");
-    Check(own_res.region_index == own_loaded && own_res.payload_region_index == own_loaded,
-          "same-slot fallback preserving payload region");
+    Check(own_res.region_index == own_loaded, "same-slot fallback preserving payload region");
     Check(own_res.level_offset_bytes == 0 && !own_res.interior_level, "same-slot fallback has no level offset");
 }
 
@@ -420,8 +418,7 @@ void TestFailClosedWithoutLoad() {
     const N64TmemTileConfig tile = MakeTile(0x0000, G_IM_FMT_RGBA, G_IM_SIZ_16b, 4, 4, 4, 16, 16);
     const N64TmemResolution res = n64_tmem_resolve_tile(empty, tile);
     Check(!res.found, "empty table resolves no source");
-    Check(res.region_index == -1 && res.lookup_region_index == -1 && res.payload_region_index == -1,
-          "empty table leaves region indices unset");
+    Check(res.region_index == -1, "empty table leaves region index unset");
     Check(res.layout.width == 0 && res.layout.height == 0 && res.level_offset_bytes == 0,
           "empty table leaves layout unset");
 }

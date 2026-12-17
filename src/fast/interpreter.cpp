@@ -120,6 +120,7 @@ constexpr size_t MAX_TRI_BUFFER = 256;
 Interpreter::Interpreter() {
     mRsp = new RSP();
     mRdp = new RDP();
+    n64_tmem_reset(mRdp->tmem_regions);
     mBufVbo = new float[MAX_TRI_BUFFER * (32 * 3)];
 }
 
@@ -388,27 +389,40 @@ ResolvedTextureSource Interpreter::ResolveTextureSource(int tile) const {
     source.interior_level = resolution.interior_level;
     source.level_offset_bytes = resolution.level_offset_bytes;
     source.fallback_line_size_bytes = config.line_size_bytes;
-    if (resolution.payload_region_index >= 0 && resolution.payload_region_index < N64_TMEM_MAX_LOADED_REGIONS) {
-        LoadedTexture view = mRdp->loaded_regions[resolution.payload_region_index];
-        if (resolution.interior_level) {
-            const RawTexMetadata& metadata = view.raw_tex_metadata;
-            if (metadata.h_byte_scale == 1.0f && metadata.v_pixel_scale == 1.0f) {
-                if (view.addr != nullptr) {
-                    view.addr += resolution.level_offset_bytes;
-                }
-                view.line_size_bytes = resolution.layout.row_bytes;
-                view.full_image_line_size_bytes = resolution.layout.row_bytes;
-                view.size_bytes = resolution.layout.level_bytes;
-                view.orig_size_bytes = resolution.layout.level_bytes;
-                source.fallback_line_size_bytes = resolution.layout.row_bytes;
-            } else {
-                // HD-scaled payloads do not map linearly from raw TMEM byte offsets.
-                source.interior_level = false;
-                source.level_offset_bytes = 0;
-            }
-        }
-        source.texture = view;
-        source.lookup_texture = view;
+    source.key = n64_tmem_make_source_key(resolution, mRdp->tmem_regions);
+
+    const LoadedTexture* payload = nullptr;
+    if (resolution.found && resolution.region_index >= 0 && resolution.region_index < N64_TMEM_MAX_LOADED_REGIONS) {
+        payload = &mRdp->loaded_regions[resolution.region_index];
+    }
+    N64TmemViewPlanParams planParams{};
+    if (payload != nullptr) {
+        const RawTexMetadata& metadata = payload->raw_tex_metadata;
+        planParams.hd_scaled = metadata.h_byte_scale != 1.0f || metadata.v_pixel_scale != 1.0f;
+        planParams.has_addr = payload->addr != nullptr;
+        planParams.payload_size_bytes = payload->size_bytes;
+        planParams.payload_line_size_bytes = payload->line_size_bytes;
+        planParams.payload_full_line_size_bytes = payload->full_image_line_size_bytes;
+        planParams.payload_orig_size_bytes = payload->orig_size_bytes;
+    }
+    planParams.tile_line_size_bytes = config.line_size_bytes;
+    const N64TmemViewPlan plan = n64_tmem_make_view_plan(resolution, planParams);
+    source.found = plan.found;
+    source.interior_level = plan.interior_level;
+    source.level_offset_bytes = plan.level_offset_bytes;
+    source.fallback_line_size_bytes = plan.fallback_line_size_bytes;
+    if (payload != nullptr) {
+        source.texture.addr = payload->addr != nullptr
+                                  ? payload->addr + (plan.apply_address_offset ? plan.level_offset_bytes : 0u)
+                                  : nullptr;
+        source.texture.orig_size_bytes = plan.orig_size_bytes;
+        source.texture.size_bytes = plan.size_bytes;
+        source.texture.full_image_line_size_bytes = plan.full_image_line_size_bytes;
+        source.texture.line_size_bytes = plan.line_size_bytes;
+        source.texture.tex_flags = payload->tex_flags;
+        source.texture.raw_tex_metadata = &payload->raw_tex_metadata;
+        source.texture.masked = payload->masked;
+        source.texture.blended = payload->blended;
     }
     return source;
 }
@@ -430,7 +444,7 @@ void Interpreter::MarkTexturesChangedForLoad(int regionIndex, uint8_t legacySlot
 }
 
 void Interpreter::ImportTextureRgba16(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -469,7 +483,7 @@ void Interpreter::ImportTextureRgba16(int tile, bool importReplacement, const Re
 }
 
 void Interpreter::ImportTextureRgba32(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -538,7 +552,7 @@ void Interpreter::ImportTextureRgba32(int tile, bool importReplacement, const Re
 }
 
 void Interpreter::ImportTextureIA4(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -585,7 +599,7 @@ void Interpreter::ImportTextureIA4(int tile, bool importReplacement, const Resol
 }
 
 void Interpreter::ImportTextureIA8(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -629,7 +643,7 @@ void Interpreter::ImportTextureIA8(int tile, bool importReplacement, const Resol
 }
 
 void Interpreter::ImportTextureIA16(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -682,7 +696,7 @@ void Interpreter::ImportTextureIA16(int tile, bool importReplacement, const Reso
 }
 
 void Interpreter::ImportTextureI4(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -736,7 +750,7 @@ void Interpreter::ImportTextureI4(int tile, bool importReplacement, const Resolv
 }
 
 void Interpreter::ImportTextureI8(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -780,7 +794,7 @@ void Interpreter::ImportTextureI8(int tile, bool importReplacement, const Resolv
 void Interpreter::ImportTextureCi4(int tile, bool importReplacement, const ResolvedTextureSource& source) {
     uint32_t fullImageLineSizeBytes =
         source.texture.full_image_line_size_bytes;
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -870,7 +884,7 @@ void Interpreter::ImportTextureCi4(int tile, bool importReplacement, const Resol
 }
 
 void Interpreter::ImportTextureCi8(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -949,7 +963,7 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement, const Resol
 }
 
 void Interpreter::ImportTextureImg(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -968,7 +982,7 @@ void Interpreter::ImportTextureImg(int tile, bool importReplacement, const Resol
 }
 
 void Interpreter::ImportTextureRaw(int tile, bool importReplacement, const ResolvedTextureSource& source) {
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* addr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
@@ -1073,7 +1087,12 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
     uint8_t siz = mRdp->texture_tile[tile].siz;
     uint8_t paletteIndex = mRdp->texture_tile[tile].palette;
     const uint32_t tmemIndex = mRdp->texture_tile[tile].tmem_index;
-    const ResolvedTextureSource source = resolved != nullptr ? *resolved : ResolveTextureSource(tile);
+    ResolvedTextureSource localSource;
+    if (resolved == nullptr) {
+        localSource = ResolveTextureSource(tile);
+        resolved = &localSource;
+    }
+    const ResolvedTextureSource& source = *resolved;
 
     if (!source.found) {
         const uint32_t warnBit = 1u << (tile & 31);
@@ -1090,22 +1109,22 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
                     tile, (unsigned)mRdp->texture_tile[tile].tmem, source.region_index);
     }
 
-    uint32_t texFlags = source.lookup_texture.tex_flags;
-    uint32_t origSizeBytes = source.lookup_texture.orig_size_bytes;
+    uint32_t texFlags = source.texture.tex_flags;
+    uint32_t origSizeBytes = source.texture.orig_size_bytes;
     LUS_RENDER_DIAG_INTERP_TRACE("import_enter i=%d tile=%d fmt=%u siz=%u replacement=%d tmem_index=%u "
                              "tile_line=%u size=%u orig=%u full=%u addr=%p flags=0x%x",
                              i, tile, (unsigned)fmt, (unsigned)siz, importReplacement ? 1 : 0,
                              (unsigned)tmemIndex, (unsigned)mRdp->texture_tile[tile].line_size_bytes,
-                             (unsigned)source.lookup_texture.size_bytes,
+                             (unsigned)source.texture.size_bytes,
                              (unsigned)origSizeBytes,
-                             (unsigned)source.lookup_texture.full_image_line_size_bytes,
-                             (const void*)source.lookup_texture.addr, (unsigned)texFlags);
+                             (unsigned)source.texture.full_image_line_size_bytes,
+                             (const void*)source.texture.addr, (unsigned)texFlags);
 
-    const RawTexMetadata* metadata = &source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
     const uint8_t* origAddr =
         importReplacement && (metadata->resource != nullptr)
             ? mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path))->second.replacementData
-            : source.lookup_texture.addr;
+            : source.texture.addr;
 
     // Check if this texture address is a registered GPU framebuffer mirror.
     // If so, bind the GPU FB directly — full resolution, no CPU readback needed.
@@ -1153,7 +1172,7 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
 
     // Guard against zero-sized textures that would cause divide-by-zero
     // or GPU API errors in UploadTexture.
-    if (mRdp->texture_tile[tile].line_size_bytes == 0 || source.lookup_texture.size_bytes == 0 ||
+    if (mRdp->texture_tile[tile].line_size_bytes == 0 || source.texture.size_bytes == 0 ||
         origAddr == nullptr) {
         return;
     }
@@ -1227,13 +1246,13 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
 }
 
 void Interpreter::ImportTextureMask(int i, int tile, const ResolvedTextureSource& source) {
-    RawTexMetadata metadata = source.texture.raw_tex_metadata;
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
 
-    if (metadata.resource == nullptr) {
+    if (metadata == nullptr || metadata->resource == nullptr) {
         return;
     }
 
-    auto maskIter = mMaskedTextures.find(GetBaseTexturePath(metadata.resource->GetInitData()->Path));
+    auto maskIter = mMaskedTextures.find(GetBaseTexturePath(metadata->resource->GetInitData()->Path));
     if (maskIter == mMaskedTextures.end()) {
         return;
     }
@@ -1757,7 +1776,11 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             tile = mRdp->first_tile_index;
         }
         effective_tile[i] = tile;
-        slot_source[i] = ResolveTextureSource(tile);
+        if (i == 1 && effective_tile[1] == effective_tile[0]) {
+            slot_source[1] = slot_source[0];
+        } else {
+            slot_source[i] = ResolveTextureSource(tile);
+        }
     }
 
     if (slot_source[0].texture.masked) {
@@ -1789,7 +1812,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         const ResolvedTextureSource& source = slot_source[i];
 
         if (comb->usedTextures[i]) {
-            if (mRdp->textures_changed[i]) {
+            if (n64_tmem_needs_import(mRdp->textures_changed[i], source.key, mLastSourceValid[i],
+                                      mLastSourceKey[i])) {
                 Flush();
                 ImportTexture(i, tile, false, &source);
                 if (source.texture.masked) {
@@ -1799,80 +1823,38 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                     ImportTexture(SHADER_FIRST_REPLACEMENT_TEXTURE + i, tile, true, &source);
                 }
                 mRdp->textures_changed[i] = false;
+                mLastSourceKey[i] = source.key;
+                mLastSourceValid[i] = source.found;
             }
 
             uint8_t cms = mRdp->texture_tile[tile].cms;
             uint8_t cmt = mRdp->texture_tile[tile].cmt;
 
-            uint32_t loaded_line_size = source.texture.line_size_bytes;
-            uint32_t loaded_size = source.texture.size_bytes;
-            uint32_t loaded_full_line = source.texture.full_image_line_size_bytes;
-            uint32_t tex_size_bytes;
-            uint32_t line_size;
-            const bool usesLoadedSizes =
-                (loaded_line_size != loaded_size || loaded_full_line != loaded_size) && loaded_line_size > 0;
-            if (usesLoadedSizes) {
-                line_size = loaded_line_size;
-                tex_size_bytes = loaded_size;
-            } else {
-                line_size = mRdp->texture_tile[tile].line_size_bytes;
-                tex_size_bytes = source.texture.orig_size_bytes;
-                // RGBA32: texture_tile stores TMEM-interleaved stride (half of actual DRAM stride).
-                if (mRdp->texture_tile[tile].siz == G_IM_SIZ_32b) {
-                    line_size *= 2;
-                }
-            }
-
-            if (line_size == 0) {
-                line_size = 1;
-            }
-
-            tex_height[i] = tex_size_bytes / line_size;
-            switch (mRdp->texture_tile[tile].siz) {
-                case G_IM_SIZ_4b:
-                    line_size <<= 1;
-                    break;
-                case G_IM_SIZ_8b:
-                    break;
-                case G_IM_SIZ_16b:
-                    line_size /= G_IM_SIZ_16b_LINE_BYTES;
-                    break;
-                case G_IM_SIZ_32b:
-                    line_size /= 4; // RGBA32: 4 bytes per pixel (line_size is now actual DRAM stride)
-                    break;
-            }
-            tex_width[i] = line_size;
-
-            tex_width2[i] = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-            tex_height2[i] = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-
-            // Same pyramid-like ratio gate as ImportTexture: only clamp when loaded pixels
-            // are close to rendered pixels (mipmap), not when much bigger (window scroll).
-            const RawTexMetadata& triMeta = source.texture.raw_tex_metadata;
-            // loaded_texture sizes are scaled for HD replacements; the tile state and UVs are N64 texels
-            if (usesLoadedSizes) {
-                const float hbs = triMeta.h_byte_scale > 0.0f ? triMeta.h_byte_scale : 1.0f;
-                const float vps = triMeta.v_pixel_scale > 0.0f ? triMeta.v_pixel_scale : 1.0f;
-                tex_width[i] = (uint32_t)lroundf(tex_width[i] / hbs);
-                tex_height[i] = (uint32_t)lroundf(tex_height[i] / vps);
-            }
-            bool pyrLike = IsPyramidLike(tex_width[i], tex_height[i], tex_width2[i], tex_height2[i], 1.0f, 1.0f);
-            // Same wrap-period trim as the import paths. The >= tex_width2 guard skips a stale
-            // mask left by an FB blit (the pause background), which would otherwise tile the FB.
-            uint32_t maskW = mRdp->texture_tile[tile].masks;
-            uint32_t maskH = mRdp->texture_tile[tile].maskt;
-            if (maskW != 0 && (1u << maskW) >= tex_width2[i] && (1u << maskW) < tex_width[i]) {
-                tex_width[i] = 1u << maskW;
-            }
-            if (maskH != 0 && (1u << maskH) >= tex_height2[i] && (1u << maskH) < tex_height[i]) {
-                tex_height[i] = 1u << maskH;
-            }
-            if ((pyrLike || (cms & G_TX_CLAMP)) && tex_width2[i] > 0 && tex_width2[i] < tex_width[i]) {
-                tex_width[i] = tex_width2[i];
-            }
-            if ((pyrLike || (cmt & G_TX_CLAMP)) && tex_height2[i] > 0 && tex_height2[i] < tex_height[i]) {
-                tex_height[i] = tex_height2[i];
-            }
+            const RawTexMetadata* triMeta = source.texture.raw_tex_metadata;
+            N64TmemTriSizeParams sizeParams{};
+            sizeParams.interior_level = source.interior_level;
+            sizeParams.loaded_line_size_bytes = source.texture.line_size_bytes;
+            sizeParams.loaded_size_bytes = source.texture.size_bytes;
+            sizeParams.loaded_full_line_size_bytes = source.texture.full_image_line_size_bytes;
+            sizeParams.loaded_orig_size_bytes = source.texture.orig_size_bytes;
+            sizeParams.fallback_line_size_bytes = source.fallback_line_size_bytes;
+            sizeParams.tile_line_size_bytes = mRdp->texture_tile[tile].line_size_bytes;
+            sizeParams.tile_siz = mRdp->texture_tile[tile].siz;
+            sizeParams.cms = cms;
+            sizeParams.cmt = cmt;
+            sizeParams.masks = mRdp->texture_tile[tile].masks;
+            sizeParams.maskt = mRdp->texture_tile[tile].maskt;
+            sizeParams.uls = mRdp->texture_tile[tile].uls;
+            sizeParams.ult = mRdp->texture_tile[tile].ult;
+            sizeParams.lrs = mRdp->texture_tile[tile].lrs;
+            sizeParams.lrt = mRdp->texture_tile[tile].lrt;
+            sizeParams.h_byte_scale = triMeta != nullptr ? triMeta->h_byte_scale : 1.0f;
+            sizeParams.v_pixel_scale = triMeta != nullptr ? triMeta->v_pixel_scale : 1.0f;
+            const N64TmemTriTextureSizes sizes = n64_tmem_compute_tri_texture_sizes(sizeParams);
+            tex_width[i] = sizes.width;
+            tex_height[i] = sizes.height;
+            tex_width2[i] = sizes.width2;
+            tex_height2[i] = sizes.height2;
 
             uint32_t tex_width1 = tex_width[i] << (cms & G_TX_MIRROR);
             uint32_t tex_height1 = tex_height[i] << (cmt & G_TX_MIRROR);
@@ -2559,6 +2541,8 @@ void Interpreter::GfxDpLoadTile(uint8_t tile, uint32_t uls, uint32_t ult, uint32
     uint32_t full_image_line_size_bytes = full_image_width << word_size_shift;
 
     uint32_t orig_size_bytes = tile_line_size_bytes * tile_height;
+    const uint32_t region_span_bytes =
+        n64_tmem_load_tile_span_bytes(mRdp->texture_to_load.siz, tile_width, tile_height);
     uint32_t size_bytes = orig_size_bytes;
     uint32_t start_offset_bytes = full_image_line_size_bytes * offset_y + offset_x_in_bytes;
 
@@ -2598,7 +2582,7 @@ void Interpreter::GfxDpLoadTile(uint8_t tile, uint32_t uls, uint32_t ult, uint32
 
     const uint8_t legacySlot = mRdp->texture_tile[tile].tmem_index & 1u;
     const int regionIndex = n64_tmem_record_load(mRdp->tmem_regions, mRdp->texture_tile[tile].tmem,
-                                                 orig_size_bytes, legacySlot);
+                                                 region_span_bytes, legacySlot);
     mRdp->loaded_texture[legacySlot] = texture;
     if (regionIndex >= 0 && regionIndex < N64_TMEM_MAX_LOADED_REGIONS) {
         mRdp->loaded_regions[regionIndex] = texture;
@@ -2901,15 +2885,16 @@ void Interpreter::GfxDpImageRectangle(int32_t tile, int32_t w, int32_t h, int32_
     mRdp->texture_tile[tile].ult = 0 * 4;
     mRdp->texture_tile[tile].lrs = w * 4;
     mRdp->texture_tile[tile].lrt = h * 4;
-    mRdp->texture_tile[tile].line_size_bytes = w << (mRdp->texture_tile[tile].siz >> 1);
+    const N64TmemImageRectRegion imageRegion = n64_tmem_image_rect_region(w, h);
+    mRdp->texture_tile[tile].line_size_bytes = imageRegion.line_bytes;
 
     const uint8_t legacySlot = mRdp->texture_tile[tile].tmem_index & 1u;
     auto& loadtex = mRdp->loaded_texture[legacySlot];
     loadtex.raw_tex_metadata = {};
-    loadtex.full_image_line_size_bytes = loadtex.line_size_bytes = mRdp->texture_tile[tile].line_size_bytes;
-    loadtex.size_bytes = loadtex.orig_size_bytes = loadtex.line_size_bytes * h;
+    loadtex.full_image_line_size_bytes = loadtex.line_size_bytes = imageRegion.line_bytes;
+    loadtex.size_bytes = loadtex.orig_size_bytes = imageRegion.span_bytes;
     const int regionIndex = n64_tmem_record_load(mRdp->tmem_regions, mRdp->texture_tile[tile].tmem,
-                                                 loadtex.orig_size_bytes, legacySlot);
+                                                 imageRegion.span_bytes, legacySlot);
     if (regionIndex >= 0 && regionIndex < N64_TMEM_MAX_LOADED_REGIONS) {
         mRdp->loaded_regions[regionIndex] = loadtex;
     }
@@ -4945,6 +4930,17 @@ void Interpreter::Init(class GfxWindowBackend* wapi, class GfxRenderingAPI* rapi
 
     // Pre-allocate texture cache buckets to prevent rehash-induced iterator invalidation.
     mTextureCache.map.reserve(TEXTURE_CACHE_MAX_SIZE);
+    n64_tmem_reset(mRdp->tmem_regions);
+    for (auto& texture : mRdp->loaded_texture) {
+        texture = LoadedTexture{};
+    }
+    for (auto& region : mRdp->loaded_regions) {
+        region = LoadedTexture{};
+    }
+    for (int i = 0; i < 2; ++i) {
+        mLastSourceKey[i] = N64TmemSourceKey{};
+        mLastSourceValid[i] = false;
+    }
 }
 
 void Interpreter::Destroy() {
@@ -4959,6 +4955,12 @@ void Interpreter::Destroy() {
     mRdp->loaded_texture[1].raw_tex_metadata.resource = nullptr;
     for (auto& region : mRdp->loaded_regions) {
         region.raw_tex_metadata.resource = nullptr;
+        region = LoadedTexture{};
+    }
+    n64_tmem_reset(mRdp->tmem_regions);
+    for (int i = 0; i < 2; ++i) {
+        mLastSourceKey[i] = N64TmemSourceKey{};
+        mLastSourceValid[i] = false;
     }
 }
 
