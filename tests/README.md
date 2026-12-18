@@ -30,7 +30,8 @@ python tests/run_texture_cache_host_test.py
   `SHADER_COMBINED_ALPHA` and interpreter `SHADE_ALPHA` input packing, all four
   shader templates (captured cycle-0 alpha compare, random-threshold dither,
   OpenGL per-draw uniforms), diagnostics default-off and inert OFF API, PUBLIC
-  option propagation, and no game-specific identifiers in the SDK.
+  option propagation, zero-mask TMEM geometry and interior-layout texture-cache
+  key wiring, and no game-specific identifiers in the SDK.
 * `tests/run_render_diagnostics_test.py` - builds the diagnostics unit test
   twice under ASan+UBSan: with `LUS_ENABLE_RENDER_DIAGNOSTICS=1` (stage/trace
   delivery, channel toggles, 4096-event bounds, thread safety, no-callback
@@ -38,13 +39,24 @@ python tests/run_texture_cache_host_test.py
   registration API links as inert no-ops, and no diagnostic strings are
   emitted).
 * `tests/run_texture_import_host_test.py` - compiles
-  `include/fast/n64_tmem.h` under ASan+UBSan and checks the synthetic TMEM
-  fixture (a 0xAB8-byte RGBA16 mip chain at TMEM 0, 16x32 I8 at 0x180 and 8x16
-  I8 at 0x1C0, render tiles at TMEM words 0/0x100/0x140/0x150/0x154/0x156).
-  It asserts per-region resolution/offset/layout, RGBA16 stride and decoded
-  mip pixels, fallback-slot preservation, overwrite priority, bounded-region
-  eviction, all supported format layouts, fail-closed empty lookup, and a
-  legacy two-slot negative control.
+  `include/fast/n64_tmem.h` and `include/fast/texture_cache.h` under strict
+  ASan+UBSan (`-fno-sanitize-recover=undefined`) and checks the synthetic TMEM
+  fixtures: a 0xAB8-byte RGBA16 mip chain at TMEM 0, 16x32 I8 at 0x180, 8x16
+  I8 at 0x1C0, render tiles at TMEM words
+  0/0x100/0x140/0x150/0x154/0x156, and a 32x192 I8 source image whose 16-bit
+  2048-texel LoadBlock at source 0x400 fills 4096 bytes at TMEM word 0 with an
+  I8 render tile at TMEM word 0x100 (zero-mask and explicit-mask variants).
+  It asserts per-region resolution/offset/layout, zero-mask tile geometry from
+  explicit coordinates with whole-row clamping (32x128 declared -> 32x64
+  addressable, 2048-byte interior view), I8 intensity/alpha decode and UV/tri
+  consistency against an independent synthetic reference, explicit-mask and
+  32x32 starfield preservation, legitimate 1x1 tiles, HD-scaled and null
+  address planning, partial rows/insufficient bytes/unsupported or invalid
+  coordinates, overlapping loads/newest-generation priority, source-key and
+  interior-layout texture-cache identity (including cache-map separation and
+  legacy 7-argument compatibility), RGBA16 stride and decoded mip pixels,
+  fallback-slot preservation, bounded-region eviction, all supported format
+  layouts, fail-closed empty lookup, and a legacy two-slot negative control.
 * `tests/run_texture_cache_host_test.py` - compiles the extracted
   `include/fast/texture_cache.h` core and real RGBA16 decoder helpers under
   ASan+UBSan with synthetic mutable buffers. It reproduces stale same-address

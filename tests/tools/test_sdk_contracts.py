@@ -142,9 +142,12 @@ class SdkContractTests(unittest.TestCase):
             self.assertIn(needle, cache)
         interp = read("src/fast/interpreter.cpp")
         call_pos = interp.index("MakeTextureCacheKey(origAddr")
-        call = interp[max(0, call_pos - 400):call_pos + 400]
-        for needle in ("source.key.layout_width", "source.key.layout_height",
-                       "source.key.layout_row_bytes"):
+        call = interp[max(0, call_pos - 500):call_pos + 300]
+        for needle in (
+                "source.interior_level ? source.key.layout_width : 0u",
+                "source.interior_level ? source.key.layout_height : 0u",
+                "source.interior_level ? source.key.layout_row_bytes : 0u",
+                "origSizeBytes, layoutWidth, layoutHeight"):
             self.assertIn(needle, call)
 
     def test_templates_use_captured_alpha_for_dynamic_threshold(self):

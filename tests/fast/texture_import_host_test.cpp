@@ -37,6 +37,7 @@ using namespace Fast;
 
 int g_checks = 0;
 int g_failures = 0;
+int g_negative_control_failures = 0;
 
 void Check(bool condition, const char* what) {
     ++g_checks;
@@ -1123,6 +1124,110 @@ void TestZeroMaskPartialInsufficientUnsupported() {
         const N64TmemResolution zeroRes = n64_tmem_resolve_tile(fixture.table, zeroLine);
         Check(zeroRes.found && zeroRes.interior_level, "zero tile line does not reject explicit geometry");
         CheckEq(zeroRes.layout.row_bytes, 32u, "zero tile line keeps packed row bytes");
+
+        const N64TmemTileConfig largerLine = MakeI8InteriorTile(8); // 64-byte line > 32-byte row
+        const N64TmemResolution largerRes = n64_tmem_resolve_tile(fixture.table, largerLine);
+        Check(largerRes.found && largerRes.interior_level, "tile line larger than packed row is accepted");
+        CheckEq(largerRes.layout.row_bytes, 32u, "larger tile line keeps packed row bytes");
+    }
+
+    // Multiple whole rows plus a trailing partial row clamp to two rows.
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture, kI8RenderTmemOffset + 72);
+        const N64TmemTileConfig tile = MakeI8InteriorTile();
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+        Check(res.found && res.interior_level, "multi-row interior resolves");
+        CheckEq(res.layout.height, 2u, "multi-row clamp keeps two whole rows");
+        CheckEq(res.level_bytes, 64u, "multi-row usable bytes");
+        const View view = BuildView(fixture, tile, res, load_addr);
+        CheckEq(view.size_bytes, 64u, "multi-row view bytes");
+        const RefI8Plan ref = PlanI8FromViewReference(view);
+        CheckEq(ref.width, 32u, "multi-row import width");
+        CheckEq(ref.height, 2u, "multi-row import height");
+        const N64TmemTriTextureSizes sizes = ComputeTriSizesFromView(view, tile, G_TX_CLAMP, G_TX_CLAMP);
+        CheckEq(sizes.width, 32u, "multi-row tri width");
+        CheckEq(sizes.height, 2u, "multi-row tri height");
+    }
+
+    // Non-power-of-two 4-bit packed row width: 5 I4 texels = 3 bytes per row.
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture);
+        const N64TmemTileConfig tile =
+            MakeTile(kI8RenderTmemWord, G_IM_FMT_I, G_IM_SIZ_4b, 0, 0, 1, 5, 4);
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+        Check(res.found && res.interior_level, "I4 odd-width interior tile resolves");
+        CheckEq(res.layout.width, 5u, "I4 odd-width layout width");
+        CheckEq(res.layout.height, 4u, "I4 odd-width layout height");
+        CheckEq(res.layout.row_bytes, 3u, "I4 odd-width packed row bytes");
+        CheckEq(res.layout.level_bytes, 12u, "I4 odd-width layout level bytes");
+    }
+
+    // Coordinate policy edges for the layout helper directly.
+    {
+        N64TmemLevelLayout layout{};
+        Check(!n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, nullptr),
+              "null layout output is rejected");
+        Check(n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, 0, 0, 4095, 0),
+              "maximum finite coordinate span is accepted");
+        CheckEq(layout.width, 1025u, "maximum coordinate span width");
+        CheckEq(layout.height, 1u, "maximum coordinate span height");
+        Check(!n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, 0, 0, 4096, 0),
+              "coordinate span above 10.2 range is rejected");
+        Check(n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, 8, 8, 8, 8),
+              "equal nonzero coordinates are a 1x1 tile");
+        CheckEq(layout.width, 1u, "equal nonzero coordinates width");
+        CheckEq(layout.height, 1u, "equal nonzero coordinates height");
+        Check(n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, 0, 0, 5, 0),
+              "fractional coordinate span rounds like the tile-size helper");
+        CheckEq(layout.width, 2u, "fractional coordinate span width");
+        Check(n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, -16, 0, 12, 0),
+              "negative low coordinate with positive high is accepted");
+        CheckEq(layout.width, 8u, "negative-low coordinate span width");
+        Check(!n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, -1e10f, 0, 1e10f, 0),
+              "huge finite coordinate span is rejected");
+        Check(!n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, 0, 0,
+                                     std::numeric_limits<float>::infinity(), 0),
+              "positive infinity coordinate is rejected");
+        Check(!n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, 0, 0,
+                                     -std::numeric_limits<float>::infinity(), 0),
+              "negative infinity coordinate is rejected");
+        N64TmemTileConfig reversedT = MakeI8InteriorTile();
+        reversedT.ult = 8.0f;
+        reversedT.lrt = 0.0f;
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture);
+        const N64TmemResolution reversedTRes = n64_tmem_resolve_tile(fixture.table, reversedT);
+        Check(!reversedTRes.found, "reversed T tile coordinate range fails closed");
+    }
+
+    // Exact-base zero-mask tiles keep coordinate-derived layout metadata for
+    // source-key identity; the legacy view path still uses the payload.
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture);
+        const N64TmemTileConfig exact = MakeTile(0x0000, G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, 4,
+                                                 kI8TileWidth, kI8TileHeight);
+        const View exactView =
+            BuildView(fixture, exact, n64_tmem_resolve_tile(fixture.table, exact), load_addr);
+        const N64TmemResolution exactRes = n64_tmem_resolve_tile(fixture.table, exact);
+        Check(exactRes.found && !exactRes.interior_level, "exact-base zero-mask tile resolves");
+        CheckEq(exactRes.layout.width, kI8TileWidth, "exact-base zero-mask layout width");
+        CheckEq(exactRes.layout.height, kI8TileHeight, "exact-base zero-mask layout height");
+        CheckEq(exactRes.layout.row_bytes, kI8TileLineBytes, "exact-base zero-mask row bytes");
+        CheckEq(exactRes.layout.level_bytes, kI8LoadBytes, "exact-base zero-mask level bytes");
+        CheckEq(exactView.size_bytes, kI8LoadBytes, "exact-base view keeps payload size");
+        CheckEq(exactView.line_bytes, kI8LoadBytes, "exact-base view keeps payload line");
+
+        const N64TmemTileConfig exactSmallLine = MakeTile(0x0000, G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, 2,
+                                                           kI8TileWidth, kI8TileHeight);
+        const N64TmemResolution exactSmallRes =
+            n64_tmem_resolve_tile(fixture.table, exactSmallLine);
+        Check(exactSmallRes.found && !exactSmallRes.interior_level,
+              "exact-base zero-mask tile ignores interior line guard");
+        CheckEq(exactSmallRes.layout.width, kI8TileWidth,
+                "exact-base zero-mask small-line layout width");
     }
 }
 
@@ -1274,17 +1379,19 @@ void TestZeroMaskTextureCacheKeyGeometry() {
     Check(resA.found && resB.found, "texture cache geometry fixtures resolve");
     CheckEq(resA.layout.level_bytes, resB.layout.level_bytes, "cache fixture geometries share byte size");
 
-    const TextureCacheKey keyA = MakeTextureCacheKey(
-        addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resA.layout.level_bytes,
-        resA.layout.width, resA.layout.height, resA.layout.row_bytes);
-    const TextureCacheKey keyA2 = MakeTextureCacheKey(
-        addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resA.layout.level_bytes,
-        resA.layout.width, resA.layout.height, resA.layout.row_bytes);
-    const TextureCacheKey keyB = MakeTextureCacheKey(
-        addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resB.layout.level_bytes,
-        resB.layout.width, resB.layout.height, resB.layout.row_bytes);
+    // Hard-code the key geometry arguments so this test isolates cache-key
+    // behavior from the resolver under test.
+    const TextureCacheKey keyA =
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, 32u, 64u, 32u);
+    const TextureCacheKey keyA2 =
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, 32u, 64u, 32u);
+    const TextureCacheKey keyB =
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, 16u, 128u, 16u);
+    const TextureCacheKey keyRowOnly =
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, 32u, 64u, 16u);
     Check(keyA == keyA2, "same interior geometry produces equal texture cache keys");
     Check(!(keyA == keyB), "texture cache key distinguishes interior tile geometry");
+    Check(!(keyA == keyRowOnly), "texture cache key distinguishes row stride at equal dimensions");
     CheckEq(keyA.layout_width, 32u, "texture cache key layout width A");
     CheckEq(keyA.layout_height, 64u, "texture cache key layout height A");
     CheckEq(keyA.layout_row_bytes, 32u, "texture cache key layout row bytes A");
@@ -1293,10 +1400,13 @@ void TestZeroMaskTextureCacheKeyGeometry() {
     CheckEq(keyB.layout_row_bytes, 16u, "texture cache key layout row bytes B");
 
     const TextureCacheKey legacyA =
-        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resA.layout.level_bytes);
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u);
     const TextureCacheKey legacyB =
-        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resB.layout.level_bytes);
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u);
+    const TextureCacheKey explicitZero =
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, 0u, 0u, 0u);
     Check(legacyA == legacyB, "legacy 7-argument texture cache key stays back-compatible");
+    Check(legacyA == explicitZero, "legacy cache key equals explicit zero geometry key");
     CheckEq(legacyA.layout_width, 0u, "legacy cache key defaults layout width to zero");
     CheckEq(legacyA.layout_height, 0u, "legacy cache key defaults layout height to zero");
     CheckEq(legacyA.layout_row_bytes, 0u, "legacy cache key defaults layout row bytes to zero");
@@ -1309,6 +1419,30 @@ void TestZeroMaskTextureCacheKeyGeometry() {
     CheckEq(aggregate.layout_width, 0u, "default TextureCacheKey layout width is zero");
     CheckEq(aggregate.layout_height, 0u, "default TextureCacheKey layout height is zero");
     CheckEq(aggregate.layout_row_bytes, 0u, "default TextureCacheKey layout row bytes is zero");
+
+    // Cache-map integration: same address, format, palette and byte size but
+    // different interior geometry must be two distinct live entries.
+    GfxTextureCache cache;
+    TextureCacheNode* slots[2] = { nullptr, nullptr };
+    cache.Clear(slots, 2);
+    TextureCacheNode* nodeA = cache.Insert(keyA, 7);
+    TextureCacheNode* nodeB = cache.Insert(keyB, 9);
+    Check(nodeA != nullptr && nodeB != nullptr, "geometry cache entries insert");
+    CheckEq(cache.map.size(), size_t{ 2 }, "geometry cache stores two distinct entries");
+    TextureCacheNode* foundA = cache.Find(keyA);
+    TextureCacheNode* foundB = cache.Find(keyB);
+    Check(foundA != nullptr && foundA->second.texture_id == 7u,
+          "geometry cache finds entry A by geometry key");
+    Check(foundB != nullptr && foundB->second.texture_id == 9u,
+          "geometry cache finds entry B by geometry key");
+    Check(cache.Find(legacyA) == nullptr,
+          "geometry-aware cache lookup misses legacy zero-geometry key");
+    slots[0] = nodeA;
+    slots[1] = nodeB;
+    const size_t removed = cache.DeleteExact(addr, slots, 2);
+    CheckEq(removed, size_t{ 2 }, "DeleteExact removes both layout-distinct entries at one address");
+    Check(slots[0] == nullptr && slots[1] == nullptr && cache.map.empty(),
+          "DeleteExact clears layout-distinct cache entries and slots");
 }
 
 void TestLegacyNegativeControl() {
@@ -1340,6 +1474,7 @@ void TestLegacyNegativeControl() {
               "legacy two-slot rule shadows the 0x100 tile with the 0x1C0 load");
     neg_check(legacy_tile1.base != 0x0000, "legacy two-slot rule does not resolve the mip chain");
     neg_check(legacy_tile1.span != 2746, "legacy two-slot rule loses the chain span");
+    g_negative_control_failures = neg_failures;
     if (neg_failures == 0) {
         std::printf("NEGATIVE_CONTROL: PASS checks=%d failures=0\n", neg_checks);
     } else {
@@ -1371,8 +1506,9 @@ int main() {
     TestZeroMaskTextureCacheKeyGeometry();
     TestLegacyNegativeControl();
 
-    if (g_failures != 0) {
-        std::printf("RESULT: FAIL checks=%d failures=%d\n", g_checks, g_failures);
+    if (g_failures != 0 || g_negative_control_failures != 0) {
+        std::printf("RESULT: FAIL checks=%d failures=%d\n", g_checks,
+                    g_failures + g_negative_control_failures);
         return 1;
     }
     std::printf("RESULT: PASS checks=%d failures=0\n", g_checks);

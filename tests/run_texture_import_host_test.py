@@ -66,9 +66,9 @@ def main(argv=None) -> int:
     exe_q = shlex.quote(shell_path(build_root / "texture_import_host_test"))
     cmd = (
         "set -e; "
-        f"g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "
-        f"-I{include_q} {test_q} -o {exe_q}; "
-        f"{exe_q}"
+        f"g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined "
+        f"-fno-omit-frame-pointer -I{include_q} {test_q} -o {exe_q}; "
+        f"UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 {exe_q}"
     )
     rc = run_shell(cmd)
     if rc != 0:
