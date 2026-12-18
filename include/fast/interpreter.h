@@ -225,6 +225,8 @@ struct RDP {
     int16_t convert_k[6]; // YUV convert coefficients (G_SETCONVERT) — K0-K5
 
     struct XYWidthHeight viewport, scissor;
+    int16_t viewport_z_scale;
+    int16_t viewport_z_trans;
     bool viewport_or_scissor_changed;
     void* z_buf_address;
     void* color_image_address;

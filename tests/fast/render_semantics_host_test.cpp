@@ -1099,6 +1099,123 @@ void TestCoverageDoesNotForceAlphaCompare(const std::string& shader_root) {
           "CVG_X_ALPHA + XLU AC_THRESHOLD tests actual threshold without 0.19 cutout");
 }
 
+void TestTaskStartStateAndViewportDepth() {
+    // N64 Programming Manual ch.25 gspFast3D default RDP state at each graphic
+    // task start. Stale G_ZS_PRIM from a previous task's depth-sourced sprite
+    // must not leak into the next task's pixel-depth 3D draws.
+    Check(Fast::N64_RDP_TASK_DEFAULT_OTHER_MODE_L == 0u,
+          "task default other_mode_l clears alpha compare, depth source and render mode");
+    Check(Fast::N64_RDP_TASK_DEFAULT_OTHER_MODE_H == 0x00080CFFu,
+          "task default other_mode_h matches documented Fast3D defaults");
+
+    const uint32_t default_h = Fast::N64_RDP_TASK_DEFAULT_OTHER_MODE_H;
+    Check(((default_h >> G_MDSFT_PIPELINE) & 1u) == 0u,
+          "task default pipeline is NPRIMITIVE");
+    Check(((default_h >> G_MDSFT_CYCLETYPE) & 3u) == 0u,
+          "task default cycle type is 1CYCLE");
+    Check(((default_h >> G_MDSFT_TEXTPERSP) & 1u) == 1u,
+          "task default texture perspective is PERSP");
+    Check(((default_h >> G_MDSFT_TEXTDETAIL) & 3u) == 0u,
+          "task default texture detail is CLAMP");
+    Check(((default_h >> G_MDSFT_TEXTLOD) & 1u) == 0u,
+          "task default texture LOD is disabled");
+    Check(((default_h >> G_MDSFT_TEXTLUT) & 3u) == 0u,
+          "task default texture LUT is NONE");
+    Check(((default_h >> G_MDSFT_TEXTFILT) & 3u) == 0u,
+          "task default texture filter is POINT");
+    Check(((default_h >> G_MDSFT_TEXTCONV) & 7u) == 6u,
+          "task default texture convert is FILT");
+    Check(((default_h >> G_MDSFT_COMBKEY) & 1u) == 0u,
+          "task default combine key is NONE");
+    Check(((default_h >> G_MDSFT_ALPHADITHER) & 3u) == 3u,
+          "task default alpha dither is disabled");
+    Check(((default_h >> G_MDSFT_RGBDITHER) & 3u) == 3u,
+          "task default color dither is disabled");
+
+    uint32_t oml = 0xC81049D9u; // stale 2-cycle XLU + AC_THRESHOLD + G_ZS_PRIM
+    uint32_t omh = 0x00113078u; // stale 2-cycle state
+    Fast::n64_apply_task_start_defaults(oml, omh);
+    Check(oml == 0u && omh == 0x00080CFFu,
+          "task-start reset overwrites stale other-mode state");
+    const Fast::N64RdpRenderState defaults =
+        Fast::n64_derive_rdp_state(oml, omh, false);
+    Check(!defaults.prim_depth && defaults.alpha_compare == Fast::N64AlphaCompare::None &&
+              !defaults.alpha_compute && !defaults.blend_enable && !defaults.fog &&
+              !defaults.texture_edge && !defaults.noise && !defaults.two_cycle &&
+              !defaults.alpha_threshold && !defaults.invisible && !defaults.grayscale,
+          "task-start state has pixel depth, no alpha compare and no derived effects");
+
+    // Stale prim-depth source from a previous title/sprite task is cleared;
+    // the following G_RM_ZB_OPA_SURF draw uses vertex depth again.
+    const uint32_t stale_prim_l = (G_RM_AA_ZB_OPA_SURF | G_RM_AA_ZB_OPA_SURF2) | G_AC_THRESHOLD;
+    const Fast::N64RdpRenderState stale =
+        Fast::n64_derive_rdp_state(stale_prim_l, 0, false);
+    Check(!stale.prim_depth && stale.alpha_threshold,
+          "pre-reset state demonstrates stale sprite setup without G_ZS_PRIM");
+    const uint32_t sprite_l = G_RM_XLU_SURF | G_RM_XLU_SURF2 | G_ZS_PRIM;
+    Check(Fast::n64_derive_rdp_state(sprite_l, 0, false).prim_depth,
+          "stale sprite state sets G_ZS_PRIM");
+    const uint32_t zbuf_opa_l = G_RM_ZB_OPA_SURF | G_RM_ZB_OPA_SURF2;
+    const Fast::N64RdpRenderState leaked =
+        Fast::n64_derive_rdp_state(zbuf_opa_l | (sprite_l & G_ZS_PRIM), 0, false);
+    Check(leaked.prim_depth,
+          "without task reset, G_ZS_PRIM leaks into the next task's vertex-depth draw");
+    uint32_t task_l = sprite_l;
+    uint32_t task_h = 0;
+    Fast::n64_apply_task_start_defaults(task_l, task_h);
+    task_l |= zbuf_opa_l; // display list sets only render mode, not depth source
+    Check(!Fast::n64_derive_rdp_state(task_l, task_h, false).prim_depth,
+          "after task reset, render-mode-only setup uses pixel depth");
+
+    // N64 section 12.7.6 viewport Z mapping: screenZ = 32*((z/w)*vscale2 + vtrans2).
+    Check(Fast::N64_RDP_VIEWPORT_Z_DEFAULT_SCALE == 0x1FF &&
+              Fast::N64_RDP_VIEWPORT_Z_DEFAULT_TRANS == 0x1FF,
+          "default N64 viewport Z scale/translate are 0x1FF/0x1FF");
+    const float w_neg = Fast::n64_viewport_window_z(-1.0f, 511, 511);
+    const float w_zero = Fast::n64_viewport_window_z(0.0f, 511, 511);
+    const float w_pos = Fast::n64_viewport_window_z(1.0f, 511, 511);
+    Check(Approx(w_neg, 0.0f), "viewport Z maps ndc -1 to window 0");
+    Check(Approx(w_zero, 511.0f / 1024.0f), "viewport Z maps ndc 0 to 511/1024");
+    Check(Approx(w_pos, 1022.0f / 1024.0f),
+          "viewport Z maps ndc +1 to 1022/1024 (0x7FC0/32768), below 1.0");
+    Check(w_pos < 1.0f,
+          "far vertex depth stays strictly below the 1.0 depth clear");
+
+    // Clip-space conversion preserves the N64 window depth for both backend
+    // clip-depth conventions.
+    for (float ndc : { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f }) {
+        for (float w : { 0.25f, 1.0f, 8.0f }) {
+            const float clip_z = ndc * w;
+            const float expected = Fast::n64_viewport_window_z(ndc, 511, 511);
+            const float z_gl =
+                Fast::n64_viewport_clip_z(clip_z, w, 511, 511, false);
+            const float z_01 =
+                Fast::n64_viewport_clip_z(clip_z, w, 511, 511, true);
+            Check(Approx((z_gl / w + 1.0f) * 0.5f, expected),
+                  "[-1,1] backend clip Z reproduces N64 window depth");
+            Check(Approx(z_01 / w, expected),
+                  "[0,1] backend clip Z reproduces N64 window depth");
+        }
+    }
+    // Zero w must not produce NaN/inf.
+    const float z_zero_w = Fast::n64_viewport_clip_z(1.0f, 0.0f, 511, 511, false);
+    Check(std::isfinite(z_zero_w), "zero w clip Z conversion stays finite");
+
+    // Non-default viewport Z parameters are honored.
+    Check(Approx(Fast::n64_viewport_window_z(0.0f, 256, 512), 0.5f),
+          "non-default viewport Z translate maps ndc 0 to 0.5");
+    Check(Approx(Fast::n64_viewport_window_z(1.0f, 256, 512), 0.75f),
+          "non-default viewport Z scale maps ndc 1 to 0.75");
+
+    // Title prim depth 0xFDE8 (32232/32768): the N64 viewport mapping shifts
+    // the ship crossing relative to the pre-fix direct clip-z/w mapping.
+    const float prim_title = Fast::n64_prim_depth_to_clip(0xFDE8);
+    const float crossing_ndc = (prim_title * 1024.0f - 511.0f) / 511.0f;
+    Check(Fast::n64_viewport_window_z(crossing_ndc - 0.001f, 511, 511) < prim_title &&
+              Fast::n64_viewport_window_z(crossing_ndc + 0.001f, 511, 511) > prim_title,
+          "title prim-depth crossing occurs at the N64 viewport-mapped NDC");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1369,6 +1486,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    TestTaskStartStateAndViewportDepth();
     TestFirstCycleAlphaPreservation();
     TestWorldCellCombinerInputs(shader_root);
     TestCombinedAlphaSlotSemantics(shader_root);

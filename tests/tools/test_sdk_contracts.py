@@ -45,7 +45,7 @@ class SdkContractTests(unittest.TestCase):
         self.assertIn("vscale[2]", interp[viewport:viewport_end])
         self.assertIn("vtrans[2]", interp[viewport:viewport_end])
         tri = interp.index("void Interpreter::GfxSpTri1(")
-        tri_end = interp.index("struct GfxClipParameters clip_parameters", tri)
+        tri_end = interp.index("mBufVbo[mBufVboLen++] = v_arr[i]->x;", tri)
         self.assertIn("n64_viewport_clip_z", interp[tri:tri_end])
 
     def test_interpreter_contract(self):

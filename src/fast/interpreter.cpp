@@ -118,6 +118,8 @@ constexpr size_t MAX_TRI_BUFFER = 256;
 Interpreter::Interpreter() {
     mRsp = new RSP();
     mRdp = new RDP();
+    mRdp->viewport_z_scale = N64_RDP_VIEWPORT_Z_DEFAULT_SCALE;
+    mRdp->viewport_z_trans = N64_RDP_VIEWPORT_Z_DEFAULT_TRANS;
     n64_tmem_reset(mRdp->tmem_regions);
     mBufVbo = new float[MAX_TRI_BUFFER * (32 * 3)];
 }
@@ -1917,8 +1919,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     for (int i = 0; i < 3; i++) {
         float z = v_arr[i]->z, w = v_arr[i]->w;
-        if (clip_parameters.z_is_from_0_to_1) {
-            z = (z + w) / 2.0f;
+        if (is_rect) {
+            // Screen-space rectangles bypass the RSP viewport and sit at near depth.
+            if (clip_parameters.z_is_from_0_to_1) {
+                z = (z + w) / 2.0f;
+            }
+        } else {
+            z = n64_viewport_clip_z(z, w, mRdp->viewport_z_scale, mRdp->viewport_z_trans,
+                                    clip_parameters.z_is_from_0_to_1);
         }
 
         mBufVbo[mBufVboLen++] = v_arr[i]->x;
@@ -2165,6 +2173,8 @@ void Interpreter::CalcAndSetViewport(const F3DVp_t* viewport) {
     mRdp->viewport.y = y;
     mRdp->viewport.width = width;
     mRdp->viewport.height = height;
+    mRdp->viewport_z_scale = viewport->vscale[2];
+    mRdp->viewport_z_trans = viewport->vtrans[2];
 
     AdjustVIewportOrScissor(&mRdp->viewport);
 
@@ -5107,6 +5117,11 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
     LUS_RENDER_DIAG_STAGE(RenderDiagStage::InterpRun, RenderDiagPhase::Enter, 0, 0);
     LUS_RENDER_DIAG_INTERP_TRACE("run_enter commands=%p", (const void*)commands);
     SpReset();
+    // Every Run executes one N64 graphics task. Fast3D microcode applies its
+    // documented per-task RDP defaults (depth source G_ZS_PIXEL, alpha compare
+    // NONE, render mode NOOP/NOOP2, ...); without this reset stale G_ZS_PRIM
+    // from a previous task's sprite makes following 3D draws use prim depth.
+    n64_apply_task_start_defaults(mRdp->other_mode_l, mRdp->other_mode_h);
 
     mGetPixelDepthPending.clear();
     mGetPixelDepthCached.clear();

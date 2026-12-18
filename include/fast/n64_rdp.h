@@ -50,6 +50,49 @@ inline float n64_prim_depth_to_clip(uint16_t prim_depth) {
     return static_cast<float>(prim_depth & N64_PRIM_DEPTH_MASK) / N64_PRIM_DEPTH_SCALE;
 }
 
+// N64 Programming Manual chapter 25 (gspFast3D), "Default RDP State":
+// each new graphics task resets the following fields before the display list
+// runs; the remaining RDP registers retain their previous values.
+//   alpha compare NONE, depth source PIXEL, render mode NOOP/NOOP2,
+//   alpha/color dither disabled, combine key NONE, texture convert FILT,
+//   filter POINT, LUT NONE, LOD TILE (none), detail CLAMP, persp PERSP,
+//   cycle 1CYCLE, pipeline NPRIMITIVE.
+// The low four bits of other_mode_h are reserved and read as 1 on hardware
+// (matching RT64's power-on default 0x080CFF).
+inline constexpr uint32_t N64_RDP_TASK_DEFAULT_OTHER_MODE_L = 0x00000000u;
+inline constexpr uint32_t N64_RDP_TASK_DEFAULT_OTHER_MODE_H = 0x00080CFFu;
+
+inline void n64_apply_task_start_defaults(uint32_t& other_mode_l, uint32_t& other_mode_h) {
+    other_mode_l = N64_RDP_TASK_DEFAULT_OTHER_MODE_L;
+    other_mode_h = N64_RDP_TASK_DEFAULT_OTHER_MODE_H;
+}
+
+// N64 Programming Manual section 12.7.6:
+//   screenZ = 32 * ((z / w) * vscale[2] + vtrans[2])
+// with vscale/vtrans carrying two fractional bits. The normalized window depth
+// (screenZ / 32768) is therefore
+//   window_z = ((z / w) * vscale[2] + vtrans[2]) / 1024
+// and primitive depth is compared on the same 15-bit / 32768 scale (see
+// n64_prim_depth_to_clip). Fast3D previously ignored vscale[2]/vtrans[2] and
+// mapped clip z/w directly to [0,1], diverging from prim-depth sprites.
+inline constexpr int16_t N64_RDP_VIEWPORT_Z_DEFAULT_SCALE = 0x01FF;
+inline constexpr int16_t N64_RDP_VIEWPORT_Z_DEFAULT_TRANS = 0x01FF;
+
+inline float n64_viewport_window_z(float ndc_z, int16_t vscale_z, int16_t vtrans_z) {
+    return (ndc_z * static_cast<float>(vscale_z) + static_cast<float>(vtrans_z)) / 1024.0f;
+}
+
+// Converts a clip-space z/w pair into the clip-space z expected by the backend
+// so that hardware rasterization writes the N64 window depth. Backends whose
+// clip depth range is [0,1] use z/w directly; backends using [-1,1] (deko3d
+// DepthMinusOneToOne, OpenGL) use the 2*window_z-1 mapping.
+inline float n64_viewport_clip_z(float clip_z, float clip_w, int16_t vscale_z, int16_t vtrans_z,
+                                 bool z_is_from_0_to_1) {
+    const float ndc_z = clip_w != 0.0f ? clip_z / clip_w : 0.0f;
+    const float window_z = n64_viewport_window_z(ndc_z, vscale_z, vtrans_z);
+    return z_is_from_0_to_1 ? window_z * clip_w : (window_z * 2.0f - 1.0f) * clip_w;
+}
+
 // G_AC_THRESHOLD compares the combiner pixel alpha against the 8-bit
 // blend_color.a register and passes when alpha >= threshold (parallel-rdp and
 // RT64 semantics). The comparison is independent of whether color blending is
