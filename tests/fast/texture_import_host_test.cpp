@@ -76,6 +76,7 @@ struct Payload {
     uint32_t size_bytes = 0;
     uint32_t line_bytes = 0;
     uint32_t full_line_bytes = 0;
+    uint32_t source_offset = 0;
 };
 
 N64TmemTileConfig MakeTile(uint16_t tmem, uint8_t fmt, uint8_t siz, uint8_t masks, uint8_t maskt,
@@ -149,7 +150,9 @@ View BuildView(const Fixture& fixture, const N64TmemTileConfig& tile, const N64T
     params.payload_orig_size_bytes = payload.size_bytes;
     params.tile_line_size_bytes = tile.line_size_bytes;
     const N64TmemViewPlan plan = n64_tmem_make_view_plan(resolution, params);
-    view.addr = has_addr ? chain + (plan.apply_address_offset ? plan.level_offset_bytes : 0) : nullptr;
+    view.addr = has_addr ? chain + payload.source_offset +
+                                  (plan.apply_address_offset ? plan.level_offset_bytes : 0)
+                         : nullptr;
     view.size_bytes = plan.size_bytes;
     view.line_bytes = plan.line_size_bytes;
     view.full_line_bytes = plan.full_image_line_size_bytes;
@@ -1148,14 +1151,30 @@ void TestZeroMaskPartialInsufficientUnsupported() {
         CheckEq(res.layout.level_bytes, 320u, "mixed-axis layout level bytes");
     }
 
-    // Tile line stride smaller than the packed row width is invalid for a
-    // geometry-derived (masks=0) interior tile.
+    // A tile line stride smaller than the coordinate-derived packed row means
+    // the tile's SL/SH registers are wider than one TMEM row (stale shared
+    // tile size registers). Hardware addresses rows with the Line register, so
+    // the interior view uses the line stride and the texels it contains.
     {
         Fixture fixture{};
-        SetupI8LoadFixture(fixture);
-        const N64TmemTileConfig smallLine = MakeI8InteriorTile(2); // 16-byte line < 32-byte row
+        SetupI8LoadFixture(fixture, kI8LoadBytes);
+        const N64TmemTileConfig smallLine = MakeI8InteriorTile(2); // 16-byte line < 32-byte packed row
         const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, smallLine);
-        Check(!res.found && !res.interior_level, "tile line smaller than packed row fails closed");
+        Check(res.found && res.interior_level, "tile line smaller than packed row uses line stride");
+        CheckEq(res.level_offset_bytes, kI8RenderTmemOffset, "line-stride fallback keeps interior offset");
+        CheckEq(res.layout.width, 16u, "line-stride fallback width from 16-byte I8 line");
+        CheckEq(res.layout.row_bytes, 16u, "line-stride fallback row bytes from line");
+        CheckEq(res.layout.height, 128u, "line-stride fallback keeps explicit height clamp");
+        CheckEq(res.layout.level_bytes, 2048u, "line-stride fallback level bytes from line rows");
+        const View view = BuildView(fixture, smallLine, res, load_addr);
+        CheckEq(view.size_bytes, 2048u, "line-stride fallback view size");
+        CheckEq(view.line_bytes, 16u, "line-stride fallback view line");
+        const N64TmemTriTextureSizes sizes =
+            ComputeTriSizesFromView(view, smallLine, G_TX_CLAMP, G_TX_CLAMP);
+        CheckEq(sizes.width, 16u, "line-stride fallback tri width");
+        CheckEq(sizes.height, 128u, "line-stride fallback tri height");
+        CheckEq(sizes.width2, 32u, "line-stride fallback keeps coordinate clamp width");
+        CheckEq(sizes.height2, 128u, "line-stride fallback keeps coordinate clamp height");
 
         const N64TmemTileConfig zeroLine = MakeI8InteriorTile(0);
         const N64TmemResolution zeroRes = n64_tmem_resolve_tile(fixture.table, zeroLine);
@@ -1272,6 +1291,189 @@ void TestZeroMaskPartialInsufficientUnsupported() {
         CheckEq(exactSmallRes.layout.width, kI8TileWidth,
                 "exact-base zero-mask small-line layout width");
     }
+}
+
+// --- Synthetic 4-bit two-tile interior fixture (Session 50 particle tiles) --
+//
+// Represents the in-game I4 particle queue geometry without ROM data:
+//   * source: 4096 bytes in two 2048-byte LoadBlock regions (TMEM 0 and 0x100),
+//   * render tiles are I4, masks=0/maskt=0, line = 1 word (8 bytes = 16 texels),
+//   * tile 0 has the explicit tile-size registers set by LoadTextureBlock_4b
+//     (16x256), so its view is 16 texels wide at 8 bytes per row,
+//   * tile 1 reuses the stale 32x32 tile-size registers from the translucent
+//     world pass while keeping line = 1 word. Hardware samples rows at the
+//     Line stride; the old fail-closed guard dropped TEXEL1 entirely.
+
+constexpr uint32_t kParticleSourceBytes = 4096;
+constexpr uint32_t kParticleLoadBytes = 2048;
+constexpr uint32_t kParticleTileLineBytes = 8;
+
+uint8_t ExpectedParticleSourceByte(uint32_t index) {
+    const uint32_t word = (index >> 3) & 0xFFu;
+    const uint32_t byte_in_word = index & 0x7u;
+    return static_cast<uint8_t>((byte_in_word * 0x11u + word * 0x03u + 0x07u) & 0xFFu);
+}
+
+std::vector<uint8_t> MakeSyntheticParticleSource() {
+    std::vector<uint8_t> source(kParticleSourceBytes);
+    for (uint32_t i = 0; i < kParticleSourceBytes; ++i) {
+        source[i] = ExpectedParticleSourceByte(i);
+    }
+    return source;
+}
+
+struct RefI4Plan {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride_bytes = 0;
+};
+
+// Independent reference for Interpreter::ImportTextureI4 sizing/address math.
+RefI4Plan PlanI4FromViewReference(const View& view) {
+    RefI4Plan plan{};
+    uint32_t width_bytes = view.fallback_line_bytes;
+    if ((view.line_bytes != view.size_bytes || view.full_line_bytes != view.size_bytes) &&
+        view.line_bytes > 0) {
+        width_bytes = view.line_bytes;
+    }
+    plan.width = width_bytes * 2;
+    plan.height = width_bytes > 0 ? view.size_bytes / width_bytes : 0;
+    uint32_t full = view.full_line_bytes;
+    if (full == view.size_bytes) {
+        full = plan.width / 2;
+    }
+    plan.stride_bytes = full;
+    return plan;
+}
+
+uint8_t DecodeI4ViewTexel(const View& view, const RefI4Plan& plan, uint32_t x, uint32_t y) {
+    const uint32_t clr_idx = y * (plan.stride_bytes * 2u) + x;
+    const uint8_t byte = view.addr[clr_idx / 2u];
+    return static_cast<uint8_t>((byte >> (4u - (clr_idx % 2u) * 4u)) & 0xF);
+}
+
+uint8_t ExpectedParticleNibble(const std::vector<uint8_t>& source, uint32_t block_byte_offset,
+                               uint32_t x, uint32_t y) {
+    const uint8_t byte = source[block_byte_offset + y * kParticleTileLineBytes + (x >> 1)];
+    return static_cast<uint8_t>((byte >> (4u - (x % 2u) * 4u)) & 0xF);
+}
+
+void TestZeroMaskInteriorLineStrideParticleTiles() {
+    const std::vector<uint8_t> source = MakeSyntheticParticleSource();
+    Fixture fixture{};
+    const int load1 = fixture.RecordLoad(0x0000, kParticleLoadBytes, 0,
+                                         Payload{ kParticleLoadBytes, kParticleLoadBytes,
+                                                  kParticleLoadBytes, 0 });
+    const int load2 = fixture.RecordLoad(0x0100, kParticleLoadBytes, 0,
+                                         Payload{ kParticleLoadBytes, kParticleLoadBytes,
+                                                  kParticleLoadBytes, kParticleLoadBytes });
+    Check(load1 >= 0 && load2 >= 0 && load1 != load2, "particle fixture records two load regions");
+
+    // Tile 0 (TMEM 0xB0, 16x256 explicit coords): unchanged 16x64-byte-row view
+    // covering five 16-row sprite blocks (640 bytes).
+    {
+        const N64TmemTileConfig tile0 =
+            MakeTile(0x00B0, G_IM_FMT_I, G_IM_SIZ_4b, 0, 0, 1, 16, 256);
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile0);
+        Check(res.found && res.interior_level && res.region_index == load1,
+              "particle tile 0 resolves interior of first load");
+        CheckEq(res.level_offset_bytes, 0x580u, "particle tile 0 interior byte offset");
+        CheckEq(res.layout.width, 16u, "particle tile 0 width");
+        CheckEq(res.layout.row_bytes, 8u, "particle tile 0 row stride");
+        CheckEq(res.layout.height, 80u, "particle tile 0 clamped height");
+        CheckEq(res.layout.level_bytes, 640u, "particle tile 0 clamped level bytes");
+        const View view = BuildView(fixture, tile0, res, source.data());
+        Check(view.addr == source.data() + 0x580u, "particle tile 0 view address");
+        CheckEq(view.size_bytes, 640u, "particle tile 0 view size");
+        CheckEq(view.line_bytes, 8u, "particle tile 0 view line");
+        CheckEq(view.full_line_bytes, 8u, "particle tile 0 view full line");
+        Check(view.interior_level, "particle tile 0 view is interior");
+        const RefI4Plan ref = PlanI4FromViewReference(view);
+        CheckEq(ref.width, 16u, "particle tile 0 import width");
+        CheckEq(ref.height, 80u, "particle tile 0 import height");
+        CheckEq(ref.stride_bytes, 8u, "particle tile 0 import stride");
+        const N64TmemTriTextureSizes sizes =
+            ComputeTriSizesFromView(view, tile0, G_TX_CLAMP, G_TX_CLAMP);
+        CheckEq(sizes.width, 16u, "particle tile 0 tri width");
+        CheckEq(sizes.height, 80u, "particle tile 0 tri height");
+        CheckEq(sizes.width2, 16u, "particle tile 0 tri clamp width");
+        CheckEq(sizes.height2, 256u, "particle tile 0 tri clamp height");
+        bool texels_ok = sizes.width == 16u && ref.stride_bytes > 0u;
+        for (uint32_t y = 0; y < 16u && texels_ok; ++y) {
+            for (uint32_t x = 0; x < 16u; ++x) {
+                if (DecodeI4ViewTexel(view, ref, x, y) !=
+                    ExpectedParticleNibble(source, 0x580u, x, y)) {
+                    texels_ok = false;
+                    break;
+                }
+            }
+        }
+        Check(texels_ok, "particle tile 0 first 16x16 block matches source nibbles");
+    }
+
+    // Tile 1 (TMEM 0xC0..0xF0, stale 32x32 coords, line = 1 word): the line
+    // stride view is 16 texels wide; height is bounded by the explicit 32-row
+    // clamp and by remaining whole rows (the 0xF0 tile has 16 rows left).
+    const uint16_t tile1_tmem[] = { 0x00C0, 0x00D0, 0x00E0, 0x00F0 };
+    const uint32_t tile1_height[] = { 32u, 32u, 32u, 16u };
+    for (size_t i = 0; i < 4; ++i) {
+        const uint32_t offset = static_cast<uint32_t>(tile1_tmem[i]) * 8u;
+        const N64TmemTileConfig tile1 =
+            MakeTile(tile1_tmem[i], G_IM_FMT_I, G_IM_SIZ_4b, 0, 0, 1, 32, 32);
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile1);
+        Check(res.found && res.interior_level && res.region_index == load1,
+              "particle tile 1 stale coords resolves with line stride");
+        CheckEq(res.level_offset_bytes, offset, "particle tile 1 interior byte offset");
+        CheckEq(res.layout.width, 16u, "particle tile 1 line-derived width");
+        CheckEq(res.layout.row_bytes, 8u, "particle tile 1 line-derived row stride");
+        CheckEq(res.layout.height, tile1_height[i], "particle tile 1 height clamp");
+        CheckEq(res.layout.level_bytes, tile1_height[i] * 8u, "particle tile 1 level bytes");
+        const View view = BuildView(fixture, tile1, res, source.data());
+        const bool addr_ok = PointerInRange(view.addr, source.data(), source.size());
+        Check(addr_ok && view.addr == source.data() + offset, "particle tile 1 view address");
+        CheckEq(view.size_bytes, tile1_height[i] * 8u, "particle tile 1 view size");
+        CheckEq(view.line_bytes, 8u, "particle tile 1 view line");
+        CheckEq(view.full_line_bytes, 8u, "particle tile 1 view full line");
+        CheckEq(view.fallback_line_bytes, 8u, "particle tile 1 view fallback line");
+        Check(view.interior_level, "particle tile 1 view is interior");
+        if (!addr_ok) {
+            continue;
+        }
+        const bool range_ok =
+            ByteOffset(source.data(), view.addr) + view.size_bytes <= source.size();
+        Check(range_ok, "particle tile 1 view range stays in source");
+        const RefI4Plan ref = PlanI4FromViewReference(view);
+        CheckEq(ref.width, 16u, "particle tile 1 import width");
+        CheckEq(ref.height, tile1_height[i], "particle tile 1 import height");
+        CheckEq(ref.stride_bytes, 8u, "particle tile 1 import stride");
+        const N64TmemTriTextureSizes sizes =
+            ComputeTriSizesFromView(view, tile1, G_TX_CLAMP, G_TX_CLAMP);
+        CheckEq(sizes.width, 16u, "particle tile 1 tri width");
+        CheckEq(sizes.height, tile1_height[i], "particle tile 1 tri height");
+        CheckEq(sizes.width2, 32u, "particle tile 1 tri clamp width from stale coords");
+        CheckEq(sizes.height2, 32u, "particle tile 1 tri clamp height from stale coords");
+        bool texels_ok = sizes.width == 16u && ref.stride_bytes > 0u;
+        for (uint32_t y = 0; y < 16u && texels_ok; ++y) {
+            for (uint32_t x = 0; x < 16u; ++x) {
+                if (DecodeI4ViewTexel(view, ref, x, y) !=
+                    ExpectedParticleNibble(source, offset, x, y)) {
+                    texels_ok = false;
+                    break;
+                }
+            }
+        }
+        Check(texels_ok, "particle tile 1 first 16x16 block matches source nibbles");
+        // Asymmetric row check: a 32-wide packed-row import (stride 16) would
+        // map (1,1) to the next block row and return a different nibble.
+        const uint8_t correct = ExpectedParticleNibble(source, offset, 1u, 1u);
+        const uint8_t wrong = ExpectedParticleNibble(source, offset, 1u, 2u);
+        Check(correct != wrong, "particle tile 1 fixture rows are asymmetric");
+        if (addr_ok && ref.stride_bytes == 8u && ref.width == 16u) {
+            CheckEq(DecodeI4ViewTexel(view, ref, 1u, 1u), correct,
+                    "particle tile 1 odd-row texel uses line stride");
+        }
+    }
+    (void)load2;
 }
 
 void TestZeroMaskHDAndAddressEdgeCases() {
@@ -1562,6 +1764,7 @@ int main() {
     TestZeroMaskExplicitMaskAndStarfieldPreserved();
     TestZeroMaskLegitimateOneByOnePreserved();
     TestZeroMaskPartialInsufficientUnsupported();
+    TestZeroMaskInteriorLineStrideParticleTiles();
     TestZeroMaskHDAndAddressEdgeCases();
     TestZeroMaskOverlapNullAndSourceKey();
     TestZeroMaskTextureCacheKeyGeometry();
