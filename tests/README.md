@@ -33,7 +33,8 @@ python tests/run_texture_cache_host_test.py
   option propagation, zero-mask TMEM geometry and interior-layout texture-cache
   key wiring, and no game-specific identifiers in the SDK.
 * `tests/run_render_diagnostics_test.py` - builds the diagnostics unit test
-  twice under ASan+UBSan: with `LUS_ENABLE_RENDER_DIAGNOSTICS=1` (stage/trace
+  twice under strict ASan+UBSan (`-fno-sanitize-recover=undefined`): with
+  `LUS_ENABLE_RENDER_DIAGNOSTICS=1` (stage/trace
   delivery, channel toggles, 4096-event bounds, thread safety, no-callback
   consumer) and with the option disabled (all hooks compile out, the
   registration API links as inert no-ops, and no diagnostic strings are
@@ -59,13 +60,15 @@ python tests/run_texture_cache_host_test.py
   layouts, fail-closed empty lookup, and a legacy two-slot negative control.
 * `tests/run_texture_cache_host_test.py` - compiles the extracted
   `include/fast/texture_cache.h` core and real RGBA16 decoder helpers under
-  ASan+UBSan with synthetic mutable buffers. It reproduces stale same-address
+  strict ASan+UBSan (`-fno-sanitize-recover=undefined`) with synthetic mutable
+  buffers. It reproduces stale same-address
   texture reuse across chunked (`G_LOADBLOCK`) and subregion (`G_LOADTILE`)
   cache keys, proves range invalidation evicts every key in
   `[base, base + length)` while preserving adjacent entries, verifies repeated
   A -> B -> A transitions, and covers backward compatibility for exact delete,
   full clear, and fail-closed invalid ranges.
-* `tests/run_render_semantics_host_test.py` - processes the real SDK shader
+* `tests/run_render_semantics_host_test.py` - builds under strict ASan+UBSan
+  (`-fno-sanitize-recover=undefined`) and processes the real SDK shader
   templates with the real Prism processor and the real
   `GenerateColorCombiner`/`gfx_cc_get_features` implementation. It checks
   prim-depth normalization, alpha compare/dither/coverage state derivation,

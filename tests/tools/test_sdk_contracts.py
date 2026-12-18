@@ -138,17 +138,21 @@ class SdkContractTests(unittest.TestCase):
             self.assertIn(needle, tmem)
         cache = read("include/fast/texture_cache.h")
         for needle in ("uint32_t layout_width", "uint32_t layout_height",
-                       "uint32_t layout_row_bytes"):
+                       "uint32_t layout_row_bytes", "MakeTextureCacheKeyForLayout",
+                       "interiorLevel ? layoutWidth : 0u",
+                       "interiorLevel ? layoutHeight : 0u",
+                       "interiorLevel ? layoutRowBytes : 0u"):
             self.assertIn(needle, cache)
         interp = read("src/fast/interpreter.cpp")
-        call_pos = interp.index("MakeTextureCacheKey(origAddr")
-        call = interp[max(0, call_pos - 500):call_pos + 300]
-        for needle in (
-                "source.interior_level ? source.key.layout_width : 0u",
-                "source.interior_level ? source.key.layout_height : 0u",
-                "source.interior_level ? source.key.layout_row_bytes : 0u",
-                "origSizeBytes, layoutWidth, layoutHeight"):
-            self.assertIn(needle, call)
+        start = interp.find("MakeTextureCacheKeyForLayout(")
+        self.assertNotEqual(start, -1, "missing MakeTextureCacheKeyForLayout call")
+        end = interp.find("source.key.layout_row_bytes);", start)
+        self.assertNotEqual(end, -1, "missing cache-key layout argument tail")
+        block = " ".join(interp[start:end + len("source.key.layout_row_bytes);")].split())
+        self.assertIn(
+            "source.interior_level, source.key.layout_width, "
+            "source.key.layout_height, source.key.layout_row_bytes)",
+            block)
 
     def test_templates_use_captured_alpha_for_dynamic_threshold(self):
         expected = {

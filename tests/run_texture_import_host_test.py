@@ -2,8 +2,9 @@
 """Build and run the Fast3D TMEM texture-import host regression.
 
 Compiles tests/fast/texture_import_host_test.cpp against the real
-include/fast/n64_tmem.h with WSL GCC under ASan+UBSan. Synthetic fixtures
-only; no game ROM, extracted assets or game project checkout are used.
+include/fast/n64_tmem.h and include/fast/texture_cache.h with GCC under strict
+ASan+UBSan (undefined-behavior recovery disabled). Synthetic fixtures only; no
+game ROM, extracted assets or game project checkout are used.
 """
 
 from __future__ import annotations

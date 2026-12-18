@@ -58,6 +58,20 @@ void CheckEq(A actual, B expected, const char* what) {
     }
 }
 
+bool PointerInRange(const uint8_t* ptr, const uint8_t* base, size_t size) {
+    if (ptr == nullptr || base == nullptr) {
+        return false;
+    }
+    const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
+    const uintptr_t b = reinterpret_cast<uintptr_t>(base);
+    return p >= b && p - b <= size;
+}
+
+uintptr_t ByteOffset(const uint8_t* base, const uint8_t* ptr) {
+    return static_cast<uintptr_t>(reinterpret_cast<uintptr_t>(ptr) -
+                                  reinterpret_cast<uintptr_t>(base));
+}
+
 struct Payload {
     uint32_t size_bytes = 0;
     uint32_t line_bytes = 0;
@@ -799,10 +813,16 @@ void TestZeroMaskInteriorI8TileGeometry() {
 
     const View view = BuildView(fixture, tile, res, load_addr);
     Check(view.addr != nullptr, "zero-mask I8 view has a non-null source address");
-    CheckEq(static_cast<uintptr_t>(view.addr - source.data()), 0xC00u,
+    if (!PointerInRange(view.addr, source.data(), source.size())) {
+        Check(false, "zero-mask I8 view address is outside the synthetic source image");
+        return;
+    }
+    CheckEq(ByteOffset(source.data(), view.addr), 0xC00u,
             "zero-mask I8 resolved address relative to complete source image");
-    CheckEq(static_cast<uintptr_t>(view.addr - load_addr), 0x800u,
+    CheckEq(ByteOffset(load_addr, view.addr), 0x800u,
             "zero-mask I8 resolved address relative to loaded region");
+    Check(ByteOffset(source.data(), view.addr) + view.size_bytes <= source.size(),
+          "zero-mask I8 view range stays within the complete source image");
     CheckEq(view.size_bytes, kI8InteriorBytes, "zero-mask I8 view size bytes");
     CheckEq(view.line_bytes, kI8TileLineBytes, "zero-mask I8 view row stride bytes");
     CheckEq(view.full_line_bytes, kI8TileLineBytes, "zero-mask I8 view full row stride bytes");
@@ -812,8 +832,6 @@ void TestZeroMaskInteriorI8TileGeometry() {
     Check(view.interior_level, "zero-mask I8 view marks interior level");
     Check(view.apply_address_offset, "zero-mask I8 view applies address offset");
     CheckEq(view.line_bytes, tile.line_size_bytes, "zero-mask I8 view stride matches TMEM tile line stride");
-    Check(static_cast<size_t>(view.addr - source.data()) + view.size_bytes <= source.size(),
-          "zero-mask I8 view range stays within the complete source image");
 
     const RefI8Plan ref = PlanI8FromViewReference(view);
     CheckEq(ref.width, 32u, "I8 import reference width");
@@ -887,44 +905,48 @@ void TestZeroMaskExplicitMaskAndStarfieldPreserved() {
     CheckEq(maskedRes.layout.row_bytes, 32u, "explicit-mask layout row stride");
     CheckEq(maskedRes.layout.level_bytes, 1024u, "explicit-mask layout level bytes");
     const View maskedView = BuildView(fixture, masked, maskedRes, load_addr);
-    CheckEq(static_cast<uintptr_t>(maskedView.addr - load_addr), 0x800u,
-            "explicit-mask view applies interior offset");
-    CheckEq(maskedView.size_bytes, 1024u, "explicit-mask view size");
-    const RefI8Plan maskedRef = PlanI8FromViewReference(maskedView);
-    CheckEq(maskedRef.width, 32u, "explicit-mask I8 import width");
-    CheckEq(maskedRef.height, 32u, "explicit-mask I8 import height");
-    CheckEq(maskedRef.stride_bytes, 32u, "explicit-mask I8 import stride");
-    std::vector<uint8_t> maskedRgba;
-    DecodeI8Reference(maskedView.addr, maskedRef, maskedRgba);
-    const bool maskedPlanValid = maskedRef.width == 32u && maskedRef.height == 32u &&
-                                 maskedRgba.size() == static_cast<size_t>(32u * 32u * 4u);
-    if (maskedPlanValid) {
-        bool maskedPixelsOk = true;
-        for (uint32_t y = 0; y < maskedRef.height; ++y) {
-            for (uint32_t x = 0; x < maskedRef.width; ++x) {
-                const uint8_t expected = ExpectedI8SourceByte(kI8ResolvedSourceOffset + y * kI8TileWidth + x);
-                const size_t p = (static_cast<size_t>(y) * maskedRef.width + x) * 4;
-                for (int c = 0; c < 4; ++c) {
-                    if (maskedRgba[p + c] != expected) {
-                        maskedPixelsOk = false;
+    const bool maskedAddrValid = PointerInRange(maskedView.addr, source.data(), source.size());
+    Check(maskedAddrValid, "explicit-mask view address is inside the synthetic source image");
+    if (maskedAddrValid) {
+        CheckEq(ByteOffset(load_addr, maskedView.addr), 0x800u,
+                "explicit-mask view applies interior offset");
+        CheckEq(maskedView.size_bytes, 1024u, "explicit-mask view size");
+        const RefI8Plan maskedRef = PlanI8FromViewReference(maskedView);
+        CheckEq(maskedRef.width, 32u, "explicit-mask I8 import width");
+        CheckEq(maskedRef.height, 32u, "explicit-mask I8 import height");
+        CheckEq(maskedRef.stride_bytes, 32u, "explicit-mask I8 import stride");
+        std::vector<uint8_t> maskedRgba;
+        DecodeI8Reference(maskedView.addr, maskedRef, maskedRgba);
+        const bool maskedPlanValid = maskedRef.width == 32u && maskedRef.height == 32u &&
+                                     maskedRgba.size() == static_cast<size_t>(32u * 32u * 4u);
+        if (maskedPlanValid) {
+            bool maskedPixelsOk = true;
+            for (uint32_t y = 0; y < maskedRef.height; ++y) {
+                for (uint32_t x = 0; x < maskedRef.width; ++x) {
+                    const uint8_t expected = ExpectedI8SourceByte(kI8ResolvedSourceOffset + y * kI8TileWidth + x);
+                    const size_t p = (static_cast<size_t>(y) * maskedRef.width + x) * 4;
+                    for (int c = 0; c < 4; ++c) {
+                        if (maskedRgba[p + c] != expected) {
+                            maskedPixelsOk = false;
+                        }
                     }
                 }
             }
+            Check(maskedPixelsOk, "explicit-mask I8 pixels match independent reference");
+            bool maskedSampleOk = true;
+            const size_t maskedSample = (static_cast<size_t>(15) * maskedRef.width + 16) * 4;
+            for (int c = 0; c < 4; ++c) {
+                maskedSampleOk = maskedSampleOk && maskedRgba[maskedSample + c] == 252u;
+            }
+            Check(maskedSampleOk, "explicit-mask I8 reference texel (16,15) is intensity 252");
+        } else {
+            Check(false, "explicit-mask I8 reference plan is 32x32 with full RGBA decode");
         }
-        Check(maskedPixelsOk, "explicit-mask I8 pixels match independent reference");
-        bool maskedSampleOk = true;
-        const size_t maskedSample = (static_cast<size_t>(15) * maskedRef.width + 16) * 4;
-        for (int c = 0; c < 4; ++c) {
-            maskedSampleOk = maskedSampleOk && maskedRgba[maskedSample + c] == 252u;
-        }
-        Check(maskedSampleOk, "explicit-mask I8 reference texel (16,15) is intensity 252");
-    } else {
-        Check(false, "explicit-mask I8 reference plan is 32x32 with full RGBA decode");
+        const N64TmemTriTextureSizes maskedSizes =
+            ComputeTriSizesFromView(maskedView, masked, G_TX_CLAMP, G_TX_CLAMP);
+        CheckEq(maskedSizes.width, 32u, "explicit-mask tri width");
+        CheckEq(maskedSizes.height, 32u, "explicit-mask tri height");
     }
-    const N64TmemTriTextureSizes maskedSizes =
-        ComputeTriSizesFromView(maskedView, masked, G_TX_CLAMP, G_TX_CLAMP);
-    CheckEq(maskedSizes.width, 32u, "explicit-mask tri width");
-    CheckEq(maskedSizes.height, 32u, "explicit-mask tri height");
 
     // Existing 32x32 starfield path: 512+1 16b LoadBlock texels (1024 bytes)
     // at TMEM word 0 exposed as a 32x32 I8 tile with masks=5/maskt=5.
@@ -955,17 +977,27 @@ void TestZeroMaskExplicitMaskAndStarfieldPreserved() {
     CheckEq(starRef.width, 32u, "starfield I8 import width");
     CheckEq(starRef.height, 32u, "starfield I8 import height");
     CheckEq(starRef.stride_bytes, 32u, "starfield I8 import stride");
-    std::vector<uint8_t> starRgba;
-    DecodeI8Reference(starView.addr, starRef, starRgba);
-    bool starsOk = true;
-    for (uint32_t i = 0; i < 32u * 32u; ++i) {
-        for (int c = 0; c < 4; ++c) {
-            if (starRgba[4 * i + c] != stars[i]) {
-                starsOk = false;
+    if (PointerInRange(starView.addr, stars.data(), stars.size())) {
+        std::vector<uint8_t> starRgba;
+        DecodeI8Reference(starView.addr, starRef, starRgba);
+        const bool starPlanValid = starRef.width == 32u && starRef.height == 32u &&
+                                   starRgba.size() == static_cast<size_t>(32u * 32u * 4u);
+        if (starPlanValid) {
+            bool starsOk = true;
+            for (uint32_t i = 0; i < 32u * 32u; ++i) {
+                for (int c = 0; c < 4; ++c) {
+                    if (starRgba[4 * i + c] != stars[i]) {
+                        starsOk = false;
+                    }
+                }
             }
+            Check(starsOk, "starfield I8 pixels match independent reference");
+        } else {
+            Check(false, "starfield reference plan is 32x32 with full RGBA decode");
         }
+    } else {
+        Check(false, "starfield view address is outside the synthetic source buffer");
     }
-    Check(starsOk, "starfield I8 pixels match independent reference");
     const N64TmemTriTextureSizes starSizes =
         ComputeTriSizesFromView(starView, starTile, G_TX_CLAMP, G_TX_CLAMP);
     CheckEq(starSizes.width, 32u, "starfield tri width stays 32");
@@ -990,7 +1022,12 @@ void TestZeroMaskLegitimateOneByOnePreserved() {
     CheckEq(res.layout.row_bytes, 1u, "1x1 layout row bytes");
     CheckEq(res.layout.level_bytes, 1u, "1x1 layout level bytes");
     const View view = BuildView(fixture, tile, res, load_addr);
-    CheckEq(static_cast<uintptr_t>(view.addr - load_addr), 0x800u, "1x1 view offset");
+    const bool addrValid = PointerInRange(view.addr, source.data(), source.size());
+    Check(addrValid, "1x1 view address is inside the synthetic source image");
+    if (!addrValid) {
+        return;
+    }
+    CheckEq(ByteOffset(load_addr, view.addr), 0x800u, "1x1 view offset");
     CheckEq(view.size_bytes, 1u, "1x1 view size");
     CheckEq(view.line_bytes, 1u, "1x1 view line size");
     const RefI8Plan ref = PlanI8FromViewReference(view);
@@ -1169,9 +1206,15 @@ void TestZeroMaskPartialInsufficientUnsupported() {
         N64TmemLevelLayout layout{};
         Check(!n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, nullptr),
               "null layout output is rejected");
+        CheckEq(n64_get_tile_size_from_coordinates(std::numeric_limits<float>::quiet_NaN(), 4.0f),
+                0u, "non-finite coordinate helper input returns 0");
+        CheckEq(n64_get_tile_size_from_coordinates(-std::numeric_limits<float>::infinity(),
+                                                   std::numeric_limits<float>::infinity()),
+                0u, "infinite coordinate helper input returns 0");
         Check(n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, 0, 0, 4095, 0),
               "maximum finite coordinate span is accepted");
-        CheckEq(layout.width, 1025u, "maximum coordinate span width");
+        CheckEq(layout.width, 1025u,
+                "maximum coordinate span width (existing lround +4 convention)");
         CheckEq(layout.height, 1u, "maximum coordinate span height");
         Check(!n64_tmem_level_layout(G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, &layout, 0, 0, 4096, 0),
               "coordinate span above 10.2 range is rejected");
@@ -1297,10 +1340,14 @@ void TestZeroMaskOverlapNullAndSourceKey() {
     CheckEq(res.level_bytes, 3072u, "overlapping interior remaining bytes");
     CheckEq(res.layout.height, 96u, "overlapping interior clamped height");
     const View view = BuildView(fixture, tile, res, sourceB.data());
-    CheckEq(static_cast<uintptr_t>(view.addr - sourceB.data()), 0x400u,
-            "overlapping view address relative to newer payload base");
-    Check(view.addr == sourceB.data() + 0x400 && view.addr != sourceA.data(),
-          "overlapping view address is payload-local to the newer load");
+    const bool overlapAddrValid = PointerInRange(view.addr, sourceB.data(), sourceB.size());
+    Check(overlapAddrValid, "overlapping view address is inside the newer payload");
+    if (overlapAddrValid) {
+        CheckEq(ByteOffset(sourceB.data(), view.addr), 0x400u,
+                "overlapping view address relative to newer payload base");
+        Check(view.addr != sourceA.data(),
+              "overlapping view address is payload-local to the newer load");
+    }
 
     const N64TmemResolution onlyOld = n64_tmem_resolve_tile_if(
         fixture.table, tile, [&](int index) { return index == regionA; });
@@ -1377,7 +1424,8 @@ void TestZeroMaskTextureCacheKeyGeometry() {
     const N64TmemResolution resA = n64_tmem_resolve_tile(fixture.table, tileA);
     const N64TmemResolution resB = n64_tmem_resolve_tile(fixture.table, tileB);
     Check(resA.found && resB.found, "texture cache geometry fixtures resolve");
-    CheckEq(resA.layout.level_bytes, resB.layout.level_bytes, "cache fixture geometries share byte size");
+    CheckEq(resA.layout.level_bytes, 2048u, "cache fixture geometry A byte size");
+    CheckEq(resB.layout.level_bytes, 2048u, "cache fixture geometry B byte size");
 
     // Hard-code the key geometry arguments so this test isolates cache-key
     // behavior from the resolver under test.
@@ -1389,9 +1437,15 @@ void TestZeroMaskTextureCacheKeyGeometry() {
         MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, 16u, 128u, 16u);
     const TextureCacheKey keyRowOnly =
         MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, 32u, 64u, 16u);
+    const TextureCacheKey keyWidthOnly =
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, 16u, 64u, 32u);
+    const TextureCacheKey keyHeightOnly =
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, 32u, 128u, 32u);
     Check(keyA == keyA2, "same interior geometry produces equal texture cache keys");
     Check(!(keyA == keyB), "texture cache key distinguishes interior tile geometry");
     Check(!(keyA == keyRowOnly), "texture cache key distinguishes row stride at equal dimensions");
+    Check(!(keyA == keyWidthOnly), "texture cache key distinguishes width at equal row stride");
+    Check(!(keyA == keyHeightOnly), "texture cache key distinguishes height at equal row stride");
     CheckEq(keyA.layout_width, 32u, "texture cache key layout width A");
     CheckEq(keyA.layout_height, 64u, "texture cache key layout height A");
     CheckEq(keyA.layout_row_bytes, 32u, "texture cache key layout row bytes A");
@@ -1411,6 +1465,13 @@ void TestZeroMaskTextureCacheKeyGeometry() {
     CheckEq(legacyA.layout_height, 0u, "legacy cache key defaults layout height to zero");
     CheckEq(legacyA.layout_row_bytes, 0u, "legacy cache key defaults layout row bytes to zero");
     Check(!(legacyA == keyA), "geometry-aware cache key differs from legacy key");
+
+    const TextureCacheKey layoutInterior = MakeTextureCacheKeyForLayout(
+        addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, true, 32u, 64u, 32u);
+    const TextureCacheKey layoutNonInterior = MakeTextureCacheKeyForLayout(
+        addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, 2048u, false, 32u, 64u, 32u);
+    Check(layoutInterior == keyA, "interior layout helper forwards geometry to key");
+    Check(layoutNonInterior == legacyA, "non-interior layout helper zeroes geometry in key");
 
     TextureCacheKey aggregate{};
     aggregate.texture_addr = addr;

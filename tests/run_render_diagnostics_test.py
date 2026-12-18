@@ -52,13 +52,14 @@ def main(argv=None) -> int:
     impl_src = q(wsl_path(IMPL_SRC))
     on_exe = q(wsl_path(root / "render_diagnostics_on"))
     off_exe = q(wsl_path(root / "render_diagnostics_off"))
-    common = "-std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread"
+    common = ("-std=c++20 -O1 -g -fsanitize=address,undefined "
+              "-fno-sanitize-recover=undefined -fno-omit-frame-pointer -pthread")
 
     on_cmd = (
         "set -e; "
         f"g++ {common} -I{include} -DLUS_ENABLE_RENDER_DIAGNOSTICS=1 "
         f"{test_src} {impl_src} -o {on_exe}; "
-        f"{on_exe}"
+        f"UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 {on_exe}"
     )
     rc = run_shell(on_cmd)
     if rc != 0:
@@ -68,7 +69,7 @@ def main(argv=None) -> int:
     off_cmd = (
         "set -e; "
         f"g++ {common} -I{include} {test_src} -o {off_exe}; "
-        f"{off_exe}; "
+        f"UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 {off_exe}; "
         f"! grep -a -q OFF_MARKER_SHOULD_NOT_APPEAR {off_exe}; "
         f"echo 'OFF_VARIANT: PASS no diagnostic strings emitted'"
     )

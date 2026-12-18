@@ -132,7 +132,8 @@ def compile_and_run(root: Path, prism: Path, shader_root: Path, legacy: bool) ->
     exe_q = shlex.quote(shell_path(exe))
     shader_q = shlex.quote(shell_path(shader_root))
     common = (
-        f"-std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "
+        f"-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined "
+        f"-fno-omit-frame-pointer "
         f"-I{sdk_q}/include -I{prism_q} -I{prism_q}/src -I{prism_q}/lib "
         f"-I{include_q} {flags}"
     )
@@ -143,7 +144,7 @@ def compile_and_run(root: Path, prism: Path, shader_root: Path, legacy: bool) ->
         f"{prism_q}/src/prism/processor.cpp {prism_q}/src/prism/ast.cpp "
         f"{prism_q}/src/prism/lexer.cpp {prism_q}/src/prism/utils/gv.cpp "
         f"{test_q} {combiner_q} {invoke_q} -o {exe_q}; "
-        f"{exe_q} {shader_q}"
+        f"UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 {exe_q} {shader_q}"
     )
     return run_shell(cmd)
 
