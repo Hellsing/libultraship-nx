@@ -1686,6 +1686,29 @@ void TestImportTrimDimensionsParity() {
         CheckEq(invalid.height, 0u, "import planner unsupported format height is zero");
     }
 
+    // CI horizontal byte-scale helper is shared by the planner and CI4/CI8
+    // importers: valid positive finite scales multiply/truncate, corrupt or
+    // non-finite scales leave the line unchanged instead of triggering UB,
+    // and oversized products saturate.
+    CheckEq(n64_scale_ci_line_bytes(8u, 1.0f), 8u, "CI line scale identity");
+    CheckEq(n64_scale_ci_line_bytes(8u, 2.0f), 16u, "CI line scale double");
+    CheckEq(n64_scale_ci_line_bytes(8u, 1.5f), 12u, "CI line scale fractional truncation");
+    CheckEq(n64_scale_ci_line_bytes(8u, std::numeric_limits<float>::quiet_NaN()), 8u,
+            "CI line scale NaN fallback");
+    CheckEq(n64_scale_ci_line_bytes(8u, -1.0f), 8u, "CI line scale negative fallback");
+    CheckEq(n64_scale_ci_line_bytes(0x80000000u, 4.0f), 4294967295u,
+            "CI line scale saturates oversized product");
+    {
+        View v = view;
+        v.size_bytes = 256; v.line_bytes = 8; v.full_line_bytes = 8; v.fallback_line_bytes = 8;
+        N64TmemTileConfig t = exact;
+        t.lrs = 15 * 4.0f; t.lrt = 15 * 4.0f; // 16x16
+        const N64TmemImportDimensions scaled = n64_plan_import_dimensions(
+            MakeImportDimensionParams(G_IM_FMT_CI, G_IM_SIZ_8b, v, t, G_TX_CLAMP, G_TX_CLAMP, 2.0f, 1.0f));
+        CheckEq(scaled.width, 16u, "import planner CI8 h_byte_scale width");
+        CheckEq(scaled.height, 16u, "import planner CI8 h_byte_scale height");
+    }
+
     // Shared trim helper covers mask-period, CLAMP axis, and pyramid-like
     // paths consistently for importers and tri sizing.
     const N64TmemImportDimensions masked = n64_tmem_trim_import_dimensions(
