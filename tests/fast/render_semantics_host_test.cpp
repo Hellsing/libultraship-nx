@@ -1170,7 +1170,7 @@ void TestTaskStartStateAndViewportDepth() {
     // N64 section 12.7.6 viewport Z mapping: screenZ = 32*((z/w)*vscale2 + vtrans2).
     Check(Fast::N64_RDP_VIEWPORT_Z_DEFAULT_SCALE == 0x1FF &&
               Fast::N64_RDP_VIEWPORT_Z_DEFAULT_TRANS == 0x1FF,
-          "default N64 viewport Z scale/translate are 0x1FF/0x1FF");
+          "standard libultra viewport Z values are 0x1FF/0x1FF (constructor fallback)");
     const float w_neg = Fast::n64_viewport_window_z(-1.0f, 511, 511);
     const float w_zero = Fast::n64_viewport_window_z(0.0f, 511, 511);
     const float w_pos = Fast::n64_viewport_window_z(1.0f, 511, 511);
@@ -1232,6 +1232,25 @@ void TestTaskStartStateAndViewportDepth() {
           "non-default viewport Z translate maps ndc 0 to 0.5");
     Check(Approx(Fast::n64_viewport_window_z(1.0f, 256, 512), 0.75f),
           "non-default viewport Z scale maps ndc 1 to 0.75");
+
+    // Screen-space rectangles (including Sprite2D-expanded TEXRECTs) keep
+    // legacy near depth and ignore the viewport Z parameters.
+    const float rect_gl =
+        Fast::n64_vertex_clip_z(true, -1.0f, 1.0f, 511, 511, false);
+    const float rect_01 =
+        Fast::n64_vertex_clip_z(true, -1.0f, 1.0f, 511, 511, true);
+    Check(Approx(rect_gl, -1.0f) && Approx(rect_01, 0.0f),
+          "rect vertices keep legacy near depth on both backends");
+    Check(Approx(Fast::n64_vertex_clip_z(true, -1.0f, 1.0f, 256, 512, false), -1.0f) &&
+              Approx(Fast::n64_vertex_clip_z(true, -1.0f, 1.0f, 256, 512, true), 0.0f),
+          "rect vertices ignore viewport Z scale/translate");
+    const float tri_gl =
+        Fast::n64_vertex_clip_z(false, 0.0f, 1.0f, 511, 511, false);
+    const float tri_01 =
+        Fast::n64_vertex_clip_z(false, 0.0f, 1.0f, 511, 511, true);
+    Check(Approx((tri_gl + 1.0f) * 0.5f, 511.0f / 1024.0f) &&
+              Approx(tri_01, 511.0f / 1024.0f),
+          "non-rect vertices use the N64 viewport Z mapping");
 
     // Sample prim depth 0xFDE8 (32232/32768): the N64 viewport mapping shifts
     // the depth crossing relative to the pre-fix direct clip-z/w mapping.

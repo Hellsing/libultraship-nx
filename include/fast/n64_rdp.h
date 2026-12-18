@@ -57,8 +57,8 @@ inline float n64_prim_depth_to_clip(uint16_t prim_depth) {
 //   alpha/color dither disabled, combine key NONE, texture convert FILT,
 //   filter POINT, LUT NONE, LOD TILE (none), detail CLAMP, persp PERSP,
 //   cycle 1CYCLE, pipeline NPRIMITIVE.
-// The low four bits of other_mode_h are reserved and read as 1 on hardware
-// (matching RT64's power-on default 0x080CFF).
+// The low four bits of other_mode_h are reserved; this SDK never reads them.
+// 0x0F matches RT64's observed power-on default encoding 0x080CFF.
 inline constexpr uint32_t N64_RDP_TASK_DEFAULT_OTHER_MODE_L = 0x00000000u;
 inline constexpr uint32_t N64_RDP_TASK_DEFAULT_OTHER_MODE_H = 0x00080CFFu;
 
@@ -75,6 +75,9 @@ inline void n64_apply_task_start_defaults(uint32_t& other_mode_l, uint32_t& othe
 // and primitive depth is compared on the same 15-bit / 32768 scale (see
 // n64_prim_depth_to_clip). Fast3D previously ignored vscale[2]/vtrans[2] and
 // mapped clip z/w directly to [0,1], diverging from prim-depth sprites.
+// 0x1FF is the standard libultra viewport value (G_MAXZ/2); the task-start
+// default-state table does not include the viewport, so these serve only as
+// the constructor fallback before the task's first gSPViewport.
 inline constexpr int16_t N64_RDP_VIEWPORT_Z_DEFAULT_SCALE = 0x01FF;
 inline constexpr int16_t N64_RDP_VIEWPORT_Z_DEFAULT_TRANS = 0x01FF;
 
@@ -84,13 +87,30 @@ inline float n64_viewport_window_z(float ndc_z, int16_t vscale_z, int16_t vtrans
 
 // Converts a clip-space z/w pair into the clip-space z expected by the backend
 // so that hardware rasterization writes the N64 window depth. Backends whose
-// clip depth range is [0,1] use z/w directly; backends using [-1,1] (deko3d
-// DepthMinusOneToOne, OpenGL) use the 2*window_z-1 mapping.
+// clip depth range is [0,1] use window_z*w directly; backends using [-1,1]
+// (deko3d DepthMinusOneToOne, OpenGL) use (2*window_z-1)*w. The affine form
+// (clip_z*vscale + clip_w*vtrans)/1024 avoids an intermediate clip_z/clip_w
+// division that would overflow for tiny nonzero w.
 inline float n64_viewport_clip_z(float clip_z, float clip_w, int16_t vscale_z, int16_t vtrans_z,
                                  bool z_is_from_0_to_1) {
-    const float ndc_z = clip_w != 0.0f ? clip_z / clip_w : 0.0f;
-    const float window_z = n64_viewport_window_z(ndc_z, vscale_z, vtrans_z);
-    return z_is_from_0_to_1 ? window_z * clip_w : (window_z * 2.0f - 1.0f) * clip_w;
+    if (clip_w == 0.0f) {
+        return 0.0f;
+    }
+    const float window_z_times_w =
+        (clip_z * static_cast<float>(vscale_z) + clip_w * static_cast<float>(vtrans_z)) / 1024.0f;
+    return z_is_from_0_to_1 ? window_z_times_w : window_z_times_w * 2.0f - clip_w;
+}
+
+// Selects the clip-space z for one submitted vertex. Screen-space rectangles
+// (TEXRECT/FILLRECT/IMAGERECT, including Sprite2D-expanded sprites) bypass the
+// RSP viewport and keep the legacy near-depth mapping; ordinary 3D triangles
+// use the N64 viewport Z mapping captured from gSPViewport.
+inline float n64_vertex_clip_z(bool is_rect, float clip_z, float clip_w, int16_t vscale_z,
+                               int16_t vtrans_z, bool z_is_from_0_to_1) {
+    if (is_rect) {
+        return z_is_from_0_to_1 ? (clip_z + clip_w) / 2.0f : clip_z;
+    }
+    return n64_viewport_clip_z(clip_z, clip_w, vscale_z, vtrans_z, z_is_from_0_to_1);
 }
 
 // G_AC_THRESHOLD compares the combiner pixel alpha against the 8-bit

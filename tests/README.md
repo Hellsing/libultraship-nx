@@ -33,9 +33,10 @@ python tests/run_texture_cache_host_test.py
   option propagation, zero-mask TMEM geometry and interior-layout texture-cache
   key wiring, and no game-specific identifiers in the SDK. Task-start RDP
   defaults (`G_ZS_PIXEL`, alpha-compare/render-mode reset after `SpReset`),
-  viewport Z scale/translate defaults and capture, and the non-rect-only N64
-  window-Z conversion (screen-space/TEXRECT rectangles keep legacy near depth)
-  are pinned at the source level here and numerically checked by
+  viewport Z scale/translate fallback and capture, and the shared vertex
+  clip-Z selection (`n64_vertex_clip_z`: screen-space/TEXRECT rectangles keep
+  legacy near depth; 3D triangles use the N64 viewport mapping) are pinned at
+  the source level here and numerically checked by
   `run_render_semantics_host_test.py`.
 * `tests/run_render_diagnostics_test.py` - builds the diagnostics unit test
   twice under strict ASan+UBSan (`-fno-sanitize-recover=undefined`): with

@@ -36,8 +36,15 @@ class SdkContractTests(unittest.TestCase):
                        "N64_RDP_VIEWPORT_Z_DEFAULT_SCALE",
                        "N64_RDP_VIEWPORT_Z_DEFAULT_TRANS",
                        "n64_viewport_window_z",
-                       "n64_viewport_clip_z"):
+                       "n64_viewport_clip_z",
+                       "n64_vertex_clip_z"):
             self.assertIn(needle, helper, f"missing in n64_rdp.h: {needle}")
+        helper_fn = helper[helper.index("inline float n64_vertex_clip_z("):]
+        helper_fn = helper_fn[:helper_fn.index("\n}\n")]
+        self.assertIn("if (is_rect) {", helper_fn)
+        self.assertIn("(clip_z + clip_w) / 2.0f", helper_fn)
+        self.assertIn("return n64_viewport_clip_z(clip_z, clip_w, vscale_z, vtrans_z, "
+                      "z_is_from_0_to_1);", helper_fn)
 
         interp = read("src/fast/interpreter.cpp")
         constructor = interp.index("Interpreter::Interpreter()")
@@ -63,14 +70,9 @@ class SdkContractTests(unittest.TestCase):
         tri = interp.index("void Interpreter::GfxSpTri1(")
         tri_end = interp.index("mBufVbo[mBufVboLen++] = v_arr[i]->x;", tri)
         tri_body = interp[tri:tri_end]
-        rect_branch = tri_body.index("if (is_rect) {")
-        legacy_rect_z = "z = (z + w) / 2.0f;"
-        self.assertIn(legacy_rect_z, tri_body)
-        self.assertLess(rect_branch, tri_body.index(legacy_rect_z))
-        clip_call = ("z = n64_viewport_clip_z(z, w, mRdp->viewport_z_scale, "
+        clip_call = ("z = n64_vertex_clip_z(is_rect, z, w, mRdp->viewport_z_scale, "
                      "mRdp->viewport_z_trans,")
         self.assertIn(clip_call, tri_body)
-        self.assertLess(tri_body.index(legacy_rect_z), tri_body.index(clip_call))
 
     def test_interpreter_contract(self):
         interp = read("src/fast/interpreter.cpp")

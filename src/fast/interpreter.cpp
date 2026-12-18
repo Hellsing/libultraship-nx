@@ -1919,15 +1919,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     for (int i = 0; i < 3; i++) {
         float z = v_arr[i]->z, w = v_arr[i]->w;
-        if (is_rect) {
-            // Screen-space rectangles bypass the RSP viewport and sit at near depth.
-            if (clip_parameters.z_is_from_0_to_1) {
-                z = (z + w) / 2.0f;
-            }
-        } else {
-            z = n64_viewport_clip_z(z, w, mRdp->viewport_z_scale, mRdp->viewport_z_trans,
-                                    clip_parameters.z_is_from_0_to_1);
-        }
+        z = n64_vertex_clip_z(is_rect, z, w, mRdp->viewport_z_scale, mRdp->viewport_z_trans,
+                              clip_parameters.z_is_from_0_to_1);
 
         mBufVbo[mBufVboLen++] = v_arr[i]->x;
         mBufVbo[mBufVboLen++] = clip_parameters.invertY ? -v_arr[i]->y : v_arr[i]->y;
