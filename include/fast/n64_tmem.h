@@ -152,11 +152,58 @@ inline int n64_tmem_find_latest_for_legacy_slot(const N64TmemRegionTable& table,
     return n64_tmem_find_latest_for_legacy_slot_if(table, legacy_slot, [](int) { return true; });
 }
 
-// Contiguous N64-layout level geometry for a mip chain loaded as a linear block:
-// level dimensions come from the tile mask exponents, row stride from the
-// format's bits per texel. CI 16b/32b follow ImportTexture's RGBA fallback.
+inline uint32_t n64_get_tile_size_from_coordinates(float low, float high) {
+    // An unset tile (high <= low) defines no region; return 0 so callers skip the tile-region clamp
+    // instead of collapsing the texture to the phantom 1-texel size the +4 formula would yield.
+    if (high <= low) {
+        return 0;
+    }
+    return static_cast<uint32_t>(std::lround((high - low + 4.0f) / 4.0f));
+}
+
+// Axis extent for a render tile. A nonzero mask exponent wraps every 2^mask
+// texels. Per N64 Programming Manual 13.4.7/13.4.11 a mask of 0 forces
+// clamping to the inclusive explicit tile coordinate range (SL,TL)-(SH,TH),
+// so equal coordinates describe a 1-texel axis and a larger span describes the
+// clamped extent instead of collapsing to 1x1.
+inline bool n64_tmem_level_axis_extent(uint8_t mask, float low, float high, uint32_t* out) {
+    if (mask != 0) {
+        if (mask > 15) {
+            return false;
+        }
+        *out = 1u << mask;
+        return true;
+    }
+    if (!std::isfinite(low) || !std::isfinite(high) || high < low) {
+        return false;
+    }
+    if (high == low) {
+        *out = 1u;
+        return true;
+    }
+    const float span = high - low;
+    if (!(span > 0.0f) || span > 4095.0f) {
+        return false;
+    }
+    const uint32_t extent = n64_get_tile_size_from_coordinates(low, high);
+    if (extent == 0 || extent > 4096u) {
+        return false;
+    }
+    *out = extent;
+    return true;
+}
+
+// Contiguous N64-layout level geometry for a tile/mip level loaded as a linear
+// block: nonzero mask exponents give the 2^mask wrap period, while a zero mask
+// clamps to the explicit tile coordinates (defaults preserve the legacy 1x1
+// result for callers without geometry). Row stride is the format's packed bytes
+// per texel row. CI 16b/32b follow ImportTexture's RGBA fallback.
 inline bool n64_tmem_level_layout(uint8_t fmt, uint8_t siz, uint8_t masks, uint8_t maskt,
-                                  N64TmemLevelLayout* out) {
+                                  N64TmemLevelLayout* out, float uls = 0.0f, float ult = 0.0f,
+                                  float lrs = 0.0f, float lrt = 0.0f) {
+    if (out == nullptr) {
+        return false;
+    }
     uint32_t bits = 0;
     switch (fmt) {
         case G_IM_FMT_RGBA:
@@ -199,8 +246,12 @@ inline bool n64_tmem_level_layout(uint8_t fmt, uint8_t siz, uint8_t masks, uint8
     if (bits == 0 || masks > 15 || maskt > 15) {
         return false;
     }
-    const uint32_t width = 1u << masks;
-    const uint32_t height = 1u << maskt;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    if (!n64_tmem_level_axis_extent(masks, uls, lrs, &width) ||
+        !n64_tmem_level_axis_extent(maskt, ult, lrt, &height)) {
+        return false;
+    }
     const uint64_t row_bytes = (static_cast<uint64_t>(width) * bits + 7ull) / 8ull;
     const uint64_t level_bytes = row_bytes * height;
     if (row_bytes == 0 || level_bytes > 0xFFFFFFFFull) {
@@ -225,7 +276,14 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
         const uint32_t tile_bytes = static_cast<uint32_t>(tile.tmem) * 8u;
         const uint32_t offset = tile_bytes >= base_bytes ? tile_bytes - base_bytes : 0u;
         N64TmemLevelLayout layout{};
-        const bool have_layout = n64_tmem_level_layout(tile.fmt, tile.siz, tile.masks, tile.maskt, &layout);
+        bool have_layout = n64_tmem_level_layout(tile.fmt, tile.siz, tile.masks, tile.maskt,
+                                                 &layout, tile.uls, tile.ult, tile.lrs, tile.lrt);
+        if (have_layout && tile.masks == 0 && tile.line_size_bytes > 0 &&
+            tile.line_size_bytes < layout.row_bytes) {
+            // A zero-mask tile's row stride comes from its explicit geometry; a
+            // smaller TMEM line means rows overlap and cannot describe a view.
+            have_layout = false;
+        }
         if (offset == 0) {
             result.found = true;
             result.region_index = covering;
@@ -236,7 +294,8 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
             return result;
         }
         if (!have_layout) {
-            // An interior TMEM level of an unsupported format cannot be mapped safely.
+            // An interior TMEM level of an unsupported format or invalid geometry
+            // cannot be mapped safely.
             return result;
         }
         const uint32_t remaining = region.span_bytes > offset ? region.span_bytes - offset : 0u;
@@ -244,12 +303,12 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
             // Partial-row remainder: fail closed instead of producing a zero-height level.
             return result;
         }
-        uint32_t level_bytes = layout.level_bytes;
-        const uint64_t whole_row_bytes =
-            static_cast<uint64_t>(remaining / layout.row_bytes) * layout.row_bytes;
-        if (level_bytes > whole_row_bytes) {
-            level_bytes = static_cast<uint32_t>(whole_row_bytes);
+        const uint32_t max_rows = remaining / layout.row_bytes;
+        const uint32_t rows = layout.height < max_rows ? layout.height : max_rows;
+        if (rows == 0) {
+            return result;
         }
+        const uint32_t level_bytes = layout.row_bytes * rows;
         if (level_bytes == 0) {
             return result;
         }
@@ -260,6 +319,7 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
         result.level_offset_bytes = offset;
         result.level_bytes = level_bytes;
         result.layout = layout;
+        result.layout.height = rows;
         result.layout.level_bytes = level_bytes;
         return result;
     }
@@ -301,15 +361,6 @@ inline uint32_t n64_get_effective_line_size(uint32_t lineSizeBytes, uint32_t ful
         return lineSizeBytes;
     }
     return tileLineSizeBytes;
-}
-
-inline uint32_t n64_get_tile_size_from_coordinates(float low, float high) {
-    // An unset tile (high <= low) defines no region; return 0 so callers skip the tile-region clamp
-    // instead of collapsing the texture to the phantom 1-texel size the +4 formula would yield.
-    if (high <= low) {
-        return 0;
-    }
-    return static_cast<uint32_t>(std::lround((high - low + 4.0f) / 4.0f));
 }
 
 inline bool n64_is_pyramid_like(uint32_t width, uint32_t height, uint32_t tileW, uint32_t tileH,
