@@ -1,25 +1,33 @@
-// Host regression for Fast3D TMEM loaded-region tracking and RGBA16 mip import.
+// Host regression for Fast3D TMEM loaded-region tracking and texture import.
 //
-// Synthetic fixture only (no game ROM or extracted assets):
+// Synthetic fixtures only (no game ROM or extracted assets):
 //   * one 0xAB8-byte RGBA16 mip chain loaded linearly at TMEM word 0
 //     (32x32, 16x16, 8x8, 4x4, 2x2, 1x1 levels),
 //   * one 16x32 I8 load at TMEM 0x180 exposed as a 32x32 I4 tile,
 //   * one 8x16 I8 load at TMEM 0x1C0 exposed as a 16x16 I4 tile,
-//   * six render tiles at TMEM words 0/0x100/0x140/0x150/0x154/0x156.
+//   * six render tiles at TMEM words 0/0x100/0x140/0x150/0x154/0x156,
+//   * one synthetic 32x192 I8 source image whose 16-bit LoadBlock loads
+//     2048 texels (4096 bytes) at TMEM word 0 from source byte 0x400; an I8
+//     render tile at TMEM word 0x100 resolves the 2048-byte interior view
+//     (32x64 at row stride 32), with zero-mask and explicit-mask variants.
 //
 // The fixture is designed to catch:
 //   * two-slot (tmem != 0) collapse where the 0x1C0 load shadows the mip chain,
 //   * missing interior level offset/layout (16x16 level at byte 0x800),
 //   * fallback slot loss when a tile's own slot is empty,
 //   * RGBA16 stride drift (level 0 must decode 32x32 with a 32-texel stride),
-//   * overwrite priority and bounded-region eviction.
+//   * overwrite priority and bounded-region eviction,
+//   * zero-mask interior tiles collapsing to 1x1 instead of clamping to their
+//     explicit tile geometry (N64 Programming Manual 13.4.7/13.4.11).
 
 #include "fast/n64_tmem.h"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -34,6 +42,17 @@ void Check(bool condition, const char* what) {
     if (!condition) {
         ++g_failures;
         std::fprintf(stderr, "FAIL: %s\n", what);
+    }
+}
+
+template <typename A, typename B>
+void CheckEq(A actual, B expected, const char* what) {
+    ++g_checks;
+    if (actual != expected) {
+        ++g_failures;
+        std::fprintf(stderr, "FAIL: %s (expected %llu, got %llu)\n", what,
+                     static_cast<unsigned long long>(expected),
+                     static_cast<unsigned long long>(actual));
     }
 }
 
@@ -90,10 +109,14 @@ struct View {
     uint32_t line_bytes = 0;
     uint32_t full_line_bytes = 0;
     uint32_t fallback_line_bytes = 0;
+    uint32_t orig_size_bytes = 0;
+    uint32_t level_offset_bytes = 0;
+    bool interior_level = false;
+    bool apply_address_offset = false;
 };
 
 View BuildView(const Fixture& fixture, const N64TmemTileConfig& tile, const N64TmemResolution& resolution,
-               const uint8_t* chain) {
+               const uint8_t* chain, bool hd_scaled = false, bool has_addr = true) {
     View view{};
     view.fallback_line_bytes = tile.line_size_bytes;
     if (!resolution.found || resolution.region_index < 0 ||
@@ -102,19 +125,23 @@ View BuildView(const Fixture& fixture, const N64TmemTileConfig& tile, const N64T
     }
     const Payload& payload = fixture.payloads[resolution.region_index];
     N64TmemViewPlanParams params{};
-    params.hd_scaled = false;
-    params.has_addr = true;
+    params.hd_scaled = hd_scaled;
+    params.has_addr = has_addr;
     params.payload_size_bytes = payload.size_bytes;
     params.payload_line_size_bytes = payload.line_bytes;
     params.payload_full_line_size_bytes = payload.full_line_bytes;
     params.payload_orig_size_bytes = payload.size_bytes;
     params.tile_line_size_bytes = tile.line_size_bytes;
     const N64TmemViewPlan plan = n64_tmem_make_view_plan(resolution, params);
-    view.addr = chain + (plan.apply_address_offset ? plan.level_offset_bytes : 0);
+    view.addr = has_addr ? chain + (plan.apply_address_offset ? plan.level_offset_bytes : 0) : nullptr;
     view.size_bytes = plan.size_bytes;
     view.line_bytes = plan.line_size_bytes;
     view.full_line_bytes = plan.full_image_line_size_bytes;
     view.fallback_line_bytes = plan.fallback_line_size_bytes;
+    view.orig_size_bytes = plan.orig_size_bytes;
+    view.level_offset_bytes = plan.level_offset_bytes;
+    view.interior_level = plan.interior_level;
+    view.apply_address_offset = plan.apply_address_offset;
     return view;
 }
 
@@ -525,6 +552,7 @@ void TestPartialRowFailClosed() {
     Check(rowRes.found && rowRes.interior_level, "whole-row remainder resolves");
     Check(rowRes.level_bytes == 16 && rowRes.layout.level_bytes == 16, "whole-row remainder clamps to one row");
     Check(rowRes.layout.row_bytes == 16, "whole-row remainder keeps row stride");
+    CheckEq(rowRes.layout.height, 1u, "whole-row remainder clamps layout height to one row");
 
     Check(!n64_texture_upload_dimensions_valid(0, 1, 4096), "zero width upload rejected");
     Check(!n64_texture_upload_dimensions_valid(1, 0, 4096), "zero height upload rejected");
@@ -627,6 +655,611 @@ void TestImageRectangleGeometry() {
     Check(!negW.valid && negW.span_bytes == 0, "negative-width ImageRectangle rejected");
 }
 
+// --- Synthetic zero-mask I8 interior-tile fixture (S47-V03) -----------------
+//
+// The fixture is game-independent and represents the load/render geometry of
+// an I8 particle texture:
+//   * complete synthetic source image: 32x192 I8 (6144 bytes),
+//   * 16-bit LoadBlock of 2048 texels (4096 bytes) at TMEM word 0 from
+//     source byte offset 0x400 (the loaded TMEM region is source 0x400..0x13FF),
+//   * I8 render tile at TMEM word 0x100 (= 0x800 bytes), line = 4 words
+//     (32 bytes per row), masks=0/maskt=0, explicit tile size 32x128,
+//   * the addressable interior tile is the remaining 2048 bytes after the
+//     0x800 TMEM offset: 32x64 at row stride 32, starting at source 0xC00.
+// The source byte at 0xC00 is zero (the old 1x1 collapse sampled only that
+// byte); the rest of the interior view has deliberate deterministic content.
+
+constexpr uint32_t kI8SourceImageWidth = 32;
+constexpr uint32_t kI8SourceImageHeight = 192;
+constexpr uint32_t kI8SourceImageBytes = kI8SourceImageWidth * kI8SourceImageHeight;
+constexpr uint32_t kI8LoadSourceOffset = 0x400;
+constexpr uint32_t kI8LoadTexels = 2048;
+constexpr uint32_t kI8LoadBytes = kI8LoadTexels * 2; // 0x1000
+constexpr uint32_t kI8RenderTmemWord = 0x100;
+constexpr uint32_t kI8RenderTmemOffset = kI8RenderTmemWord * 8; // 0x800
+constexpr uint32_t kI8ResolvedSourceOffset = kI8LoadSourceOffset + kI8RenderTmemOffset; // 0xC00
+constexpr uint32_t kI8TileWidth = 32;
+constexpr uint32_t kI8TileHeight = 128;
+constexpr uint32_t kI8TileLineBytes = 4 * 8; // 32
+constexpr uint32_t kI8InteriorRows = (kI8LoadBytes - kI8RenderTmemOffset) / kI8TileLineBytes; // 64
+constexpr uint32_t kI8InteriorBytes = kI8InteriorRows * kI8TileLineBytes; // 2048
+
+uint8_t ExpectedI8SourceByte(uint32_t index) {
+    if (index == kI8ResolvedSourceOffset) {
+        return 0;
+    }
+    const uint32_t row = index / kI8SourceImageWidth;
+    const uint32_t col = index % kI8SourceImageWidth;
+    return static_cast<uint8_t>((row * 11u + col * 3u + 7u) & 0xFFu);
+}
+
+std::vector<uint8_t> MakeSyntheticI8Source() {
+    std::vector<uint8_t> source(kI8SourceImageBytes);
+    for (uint32_t i = 0; i < kI8SourceImageBytes; ++i) {
+        source[i] = ExpectedI8SourceByte(i);
+    }
+    return source;
+}
+
+int SetupI8LoadFixture(Fixture& fixture, uint32_t span_bytes = kI8LoadBytes) {
+    n64_tmem_reset(fixture.table);
+    fixture.payloads.fill({});
+    return fixture.RecordLoad(0x0000, span_bytes, 0, Payload{ span_bytes, span_bytes, span_bytes });
+}
+
+N64TmemTileConfig MakeI8InteriorTile(uint32_t line_words = 4) {
+    return MakeTile(kI8RenderTmemWord, G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, line_words,
+                    kI8TileWidth, kI8TileHeight);
+}
+
+// Independent CPU reference for Interpreter::ImportTextureI8 sizing: width is
+// the effective row stride in bytes (one byte per I8 texel), height is the
+// number of whole rows, and the row stride comes from the full-image line.
+struct RefI8Plan {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride_bytes = 0;
+};
+
+RefI8Plan PlanI8FromViewReference(const View& view) {
+    RefI8Plan plan{};
+    uint32_t width_bytes = view.fallback_line_bytes;
+    if ((view.line_bytes != view.size_bytes || view.full_line_bytes != view.size_bytes) &&
+        view.line_bytes > 0) {
+        width_bytes = view.line_bytes;
+    }
+    plan.width = width_bytes;
+    plan.height = width_bytes > 0 ? view.size_bytes / width_bytes : 0;
+    plan.stride_bytes = view.full_line_bytes == view.size_bytes ? width_bytes : view.full_line_bytes;
+    return plan;
+}
+
+// Independent I8 decode reference: N64 I8 intensity is replicated into R, G,
+// B and A (Fast3D's ImportTextureI8 uploads the same intensity byte four times).
+void DecodeI8Reference(const uint8_t* addr, const RefI8Plan& plan, std::vector<uint8_t>& rgba) {
+    rgba.assign(static_cast<size_t>(plan.width) * plan.height * 4, 0);
+    uint32_t i = 0;
+    for (uint32_t y = 0; y < plan.height; y++) {
+        for (uint32_t x = 0; x < plan.width; x++) {
+            const uint8_t intensity = addr[static_cast<size_t>(y) * plan.stride_bytes + x];
+            rgba[4 * i + 0] = intensity;
+            rgba[4 * i + 1] = intensity;
+            rgba[4 * i + 2] = intensity;
+            rgba[4 * i + 3] = intensity;
+            i++;
+        }
+    }
+}
+
+N64TmemTriTextureSizes ComputeTriSizesFromView(const View& view, const N64TmemTileConfig& tile,
+                                               uint8_t cms, uint8_t cmt) {
+    N64TmemTriSizeParams params{};
+    params.interior_level = view.interior_level;
+    params.loaded_line_size_bytes = view.line_bytes;
+    params.loaded_size_bytes = view.size_bytes;
+    params.loaded_full_line_size_bytes = view.full_line_bytes;
+    params.loaded_orig_size_bytes = view.orig_size_bytes;
+    params.fallback_line_size_bytes = view.fallback_line_bytes;
+    params.tile_line_size_bytes = tile.line_size_bytes;
+    params.tile_siz = tile.siz;
+    params.cms = cms;
+    params.cmt = cmt;
+    params.masks = tile.masks;
+    params.maskt = tile.maskt;
+    params.uls = tile.uls;
+    params.ult = tile.ult;
+    params.lrs = tile.lrs;
+    params.lrt = tile.lrt;
+    params.h_byte_scale = 1.0f;
+    params.v_pixel_scale = 1.0f;
+    return n64_tmem_compute_tri_texture_sizes(params);
+}
+
+void TestZeroMaskInteriorI8TileGeometry() {
+    const std::vector<uint8_t> source = MakeSyntheticI8Source();
+    const uint8_t* load_addr = source.data() + kI8LoadSourceOffset;
+    Fixture fixture{};
+    const int region = SetupI8LoadFixture(fixture);
+    const N64TmemTileConfig tile = MakeI8InteriorTile();
+
+    const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+    Check(res.found, "zero-mask I8 interior tile resolves");
+    CheckEq(res.region_index, region, "zero-mask I8 interior resolves the TMEM load region");
+    CheckEq(static_cast<uint32_t>(res.resolution), 0u, "zero-mask I8 interior uses covering resolution");
+    Check(res.interior_level, "zero-mask I8 tile is an interior level");
+    CheckEq(res.level_offset_bytes, kI8RenderTmemOffset, "zero-mask I8 interior level byte offset");
+    CheckEq(res.level_bytes, kI8InteriorBytes, "zero-mask I8 interior usable bytes");
+    CheckEq(res.layout.width, kI8TileWidth, "zero-mask I8 layout width from explicit tile coordinates");
+    CheckEq(res.layout.height, kI8InteriorRows, "zero-mask I8 layout height clamped to remaining whole rows");
+    CheckEq(res.layout.row_bytes, kI8TileLineBytes, "zero-mask I8 layout packed row stride bytes");
+    CheckEq(res.layout.level_bytes, kI8InteriorBytes, "zero-mask I8 layout level bytes clamped");
+    Check(!(res.layout.width == 1 && res.layout.height == 1), "zero-mask I8 tile is not a 1x1 collapse");
+
+    const View view = BuildView(fixture, tile, res, load_addr);
+    Check(view.addr != nullptr, "zero-mask I8 view has a non-null source address");
+    CheckEq(static_cast<uintptr_t>(view.addr - source.data()), 0xC00u,
+            "zero-mask I8 resolved address relative to complete source image");
+    CheckEq(static_cast<uintptr_t>(view.addr - load_addr), 0x800u,
+            "zero-mask I8 resolved address relative to loaded region");
+    CheckEq(view.size_bytes, kI8InteriorBytes, "zero-mask I8 view size bytes");
+    CheckEq(view.line_bytes, kI8TileLineBytes, "zero-mask I8 view row stride bytes");
+    CheckEq(view.full_line_bytes, kI8TileLineBytes, "zero-mask I8 view full row stride bytes");
+    CheckEq(view.fallback_line_bytes, kI8TileLineBytes, "zero-mask I8 view fallback row stride bytes");
+    CheckEq(view.orig_size_bytes, kI8InteriorBytes, "zero-mask I8 view original size bytes");
+    CheckEq(view.level_offset_bytes, kI8RenderTmemOffset, "zero-mask I8 view level offset bytes");
+    Check(view.interior_level, "zero-mask I8 view marks interior level");
+    Check(view.apply_address_offset, "zero-mask I8 view applies address offset");
+    CheckEq(view.line_bytes, tile.line_size_bytes, "zero-mask I8 view stride matches TMEM tile line stride");
+    Check(static_cast<size_t>(view.addr - source.data()) + view.size_bytes <= source.size(),
+          "zero-mask I8 view range stays within the complete source image");
+
+    const RefI8Plan ref = PlanI8FromViewReference(view);
+    CheckEq(ref.width, 32u, "I8 import reference width");
+    CheckEq(ref.height, 64u, "I8 import reference height");
+    CheckEq(ref.stride_bytes, 32u, "I8 import reference stride");
+    std::vector<uint8_t> rgba;
+    DecodeI8Reference(view.addr, ref, rgba);
+    CheckEq(static_cast<uint32_t>(rgba.size()), 32u * 64u * 4u, "I8 decoded RGBA byte count");
+
+    const bool refPlanValid = ref.width == 32u && ref.height == 64u &&
+                              rgba.size() == static_cast<size_t>(32u * 64u * 4u);
+    if (refPlanValid) {
+        uint32_t nonzero_pixels = 0;
+        bool pixels_ok = true;
+        for (uint32_t y = 0; y < ref.height; ++y) {
+            for (uint32_t x = 0; x < ref.width; ++x) {
+                const uint8_t expected = ExpectedI8SourceByte(kI8ResolvedSourceOffset + y * kI8TileWidth + x);
+                if (expected != 0) {
+                    ++nonzero_pixels;
+                }
+                const size_t p = (static_cast<size_t>(y) * ref.width + x) * 4;
+                if (rgba[p + 0] != expected || rgba[p + 1] != expected ||
+                    rgba[p + 2] != expected || rgba[p + 3] != expected) {
+                    pixels_ok = false;
+                }
+            }
+        }
+        Check(pixels_ok, "I8 interior texels match independent intensity/alpha reference");
+        CheckEq(nonzero_pixels, 2040u, "I8 interior reference has nonzero texels");
+        CheckEq(static_cast<uint32_t>(rgba[0]), 0u, "I8 interior first texel at old 1x1 sample is zero");
+        bool sample_ok = true;
+        const size_t sample = (static_cast<size_t>(31) * ref.width + 16) * 4;
+        for (int c = 0; c < 4; ++c) {
+            sample_ok = sample_ok && rgba[sample + c] == 172u;
+        }
+        Check(sample_ok, "I8 interior reference texel (16,31) is intensity 172 in RGBA");
+        const size_t last = (static_cast<size_t>(63) * ref.width + 31) * 4;
+        bool last_ok = true;
+        for (int c = 0; c < 4; ++c) {
+            last_ok = last_ok && rgba[last + c] == 57u;
+        }
+        Check(last_ok, "I8 interior last texel is intensity 57 in RGBA");
+    } else {
+        Check(false, "I8 interior reference plan is 32x64 with full RGBA decode");
+    }
+
+    const N64TmemTriTextureSizes sizes = ComputeTriSizesFromView(view, tile, G_TX_CLAMP, G_TX_CLAMP);
+    CheckEq(sizes.width, ref.width, "zero-mask I8 tri width matches import width");
+    CheckEq(sizes.height, ref.height, "zero-mask I8 tri height matches import height");
+    CheckEq(sizes.width2, kI8TileWidth, "zero-mask I8 tri clamp width from tile coordinates");
+    CheckEq(sizes.height2, kI8TileHeight, "zero-mask I8 tri clamp height from tile coordinates");
+    Check(sizes.height != 0, "zero-mask I8 tri height is nonzero (no UV divide by zero)");
+}
+
+void TestZeroMaskExplicitMaskAndStarfieldPreserved() {
+    const std::vector<uint8_t> source = MakeSyntheticI8Source();
+    const uint8_t* load_addr = source.data() + kI8LoadSourceOffset;
+    Fixture fixture{};
+    const int region = SetupI8LoadFixture(fixture);
+
+    // Explicit masks (5/5) still wrap every 32 texels on each axis; tile
+    // coordinates 32x128 do not expand the layout beyond the mask periods.
+    const N64TmemTileConfig masked =
+        MakeTile(kI8RenderTmemWord, G_IM_FMT_I, G_IM_SIZ_8b, 5, 5, 4, kI8TileWidth, kI8TileHeight);
+    const N64TmemResolution maskedRes = n64_tmem_resolve_tile(fixture.table, masked);
+    Check(maskedRes.found && maskedRes.region_index == region && maskedRes.interior_level,
+          "explicit-mask interior tile resolves");
+    CheckEq(maskedRes.level_offset_bytes, kI8RenderTmemOffset, "explicit-mask interior offset");
+    CheckEq(maskedRes.layout.width, 32u, "explicit-mask layout width");
+    CheckEq(maskedRes.layout.height, 32u, "explicit-mask layout height");
+    CheckEq(maskedRes.layout.row_bytes, 32u, "explicit-mask layout row stride");
+    CheckEq(maskedRes.layout.level_bytes, 1024u, "explicit-mask layout level bytes");
+    const View maskedView = BuildView(fixture, masked, maskedRes, load_addr);
+    CheckEq(static_cast<uintptr_t>(maskedView.addr - load_addr), 0x800u,
+            "explicit-mask view applies interior offset");
+    CheckEq(maskedView.size_bytes, 1024u, "explicit-mask view size");
+    const RefI8Plan maskedRef = PlanI8FromViewReference(maskedView);
+    CheckEq(maskedRef.width, 32u, "explicit-mask I8 import width");
+    CheckEq(maskedRef.height, 32u, "explicit-mask I8 import height");
+    CheckEq(maskedRef.stride_bytes, 32u, "explicit-mask I8 import stride");
+    std::vector<uint8_t> maskedRgba;
+    DecodeI8Reference(maskedView.addr, maskedRef, maskedRgba);
+    const bool maskedPlanValid = maskedRef.width == 32u && maskedRef.height == 32u &&
+                                 maskedRgba.size() == static_cast<size_t>(32u * 32u * 4u);
+    if (maskedPlanValid) {
+        bool maskedPixelsOk = true;
+        for (uint32_t y = 0; y < maskedRef.height; ++y) {
+            for (uint32_t x = 0; x < maskedRef.width; ++x) {
+                const uint8_t expected = ExpectedI8SourceByte(kI8ResolvedSourceOffset + y * kI8TileWidth + x);
+                const size_t p = (static_cast<size_t>(y) * maskedRef.width + x) * 4;
+                for (int c = 0; c < 4; ++c) {
+                    if (maskedRgba[p + c] != expected) {
+                        maskedPixelsOk = false;
+                    }
+                }
+            }
+        }
+        Check(maskedPixelsOk, "explicit-mask I8 pixels match independent reference");
+        bool maskedSampleOk = true;
+        const size_t maskedSample = (static_cast<size_t>(15) * maskedRef.width + 16) * 4;
+        for (int c = 0; c < 4; ++c) {
+            maskedSampleOk = maskedSampleOk && maskedRgba[maskedSample + c] == 252u;
+        }
+        Check(maskedSampleOk, "explicit-mask I8 reference texel (16,15) is intensity 252");
+    } else {
+        Check(false, "explicit-mask I8 reference plan is 32x32 with full RGBA decode");
+    }
+    const N64TmemTriTextureSizes maskedSizes =
+        ComputeTriSizesFromView(maskedView, masked, G_TX_CLAMP, G_TX_CLAMP);
+    CheckEq(maskedSizes.width, 32u, "explicit-mask tri width");
+    CheckEq(maskedSizes.height, 32u, "explicit-mask tri height");
+
+    // Existing 32x32 starfield path: 512+1 16b LoadBlock texels (1024 bytes)
+    // at TMEM word 0 exposed as a 32x32 I8 tile with masks=5/maskt=5.
+    std::vector<uint8_t> stars(1024);
+    for (uint32_t i = 0; i < stars.size(); ++i) {
+        stars[i] = static_cast<uint8_t>((i * 29u + 3u) & 0xFFu);
+    }
+    Fixture starFixture{};
+    n64_tmem_reset(starFixture.table);
+    starFixture.payloads.fill({});
+    const int starRegion = starFixture.RecordLoad(0x0000, 1024, 0, Payload{ 1024, 1024, 1024 });
+    const N64TmemTileConfig starTile =
+        MakeTile(0x0000, G_IM_FMT_I, G_IM_SIZ_8b, 5, 5, 4, 32, 32);
+    const N64TmemResolution starRes = n64_tmem_resolve_tile(starFixture.table, starTile);
+    Check(starRes.found && starRes.region_index == starRegion, "starfield tile resolves");
+    Check(!starRes.interior_level && starRes.level_offset_bytes == 0, "starfield is an exact-base tile");
+    CheckEq(starRes.layout.width, 32u, "starfield layout width");
+    CheckEq(starRes.layout.height, 32u, "starfield layout height");
+    CheckEq(starRes.layout.row_bytes, 32u, "starfield layout row bytes");
+    CheckEq(starRes.layout.level_bytes, 1024u, "starfield layout level bytes");
+    const View starView = BuildView(starFixture, starTile, starRes, stars.data());
+    Check(!starView.interior_level && !starView.apply_address_offset, "starfield view is not interior");
+    Check(starView.addr == stars.data(), "starfield view address is the load base");
+    CheckEq(starView.size_bytes, 1024u, "starfield view size");
+    CheckEq(starView.line_bytes, 1024u, "starfield view packed payload line");
+    CheckEq(starView.fallback_line_bytes, 32u, "starfield view fallback tile line");
+    const RefI8Plan starRef = PlanI8FromViewReference(starView);
+    CheckEq(starRef.width, 32u, "starfield I8 import width");
+    CheckEq(starRef.height, 32u, "starfield I8 import height");
+    CheckEq(starRef.stride_bytes, 32u, "starfield I8 import stride");
+    std::vector<uint8_t> starRgba;
+    DecodeI8Reference(starView.addr, starRef, starRgba);
+    bool starsOk = true;
+    for (uint32_t i = 0; i < 32u * 32u; ++i) {
+        for (int c = 0; c < 4; ++c) {
+            if (starRgba[4 * i + c] != stars[i]) {
+                starsOk = false;
+            }
+        }
+    }
+    Check(starsOk, "starfield I8 pixels match independent reference");
+    const N64TmemTriTextureSizes starSizes =
+        ComputeTriSizesFromView(starView, starTile, G_TX_CLAMP, G_TX_CLAMP);
+    CheckEq(starSizes.width, 32u, "starfield tri width stays 32");
+    CheckEq(starSizes.height, 32u, "starfield tri height stays 32");
+}
+
+void TestZeroMaskLegitimateOneByOnePreserved() {
+    const std::vector<uint8_t> source = MakeSyntheticI8Source();
+    const uint8_t* load_addr = source.data() + kI8LoadSourceOffset;
+    Fixture fixture{};
+    const int region = SetupI8LoadFixture(fixture, kI8RenderTmemOffset + 16);
+    // Equal tile coordinates (0,0)-(0,0) are a legitimate 1x1 tile with
+    // masks=0/maskt=0, matching the 1x1 slot of a mip chain.
+    const N64TmemTileConfig tile =
+        MakeTile(kI8RenderTmemWord, G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, 1, 1, 1);
+    const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+    Check(res.found && res.region_index == region && res.interior_level,
+          "legitimate 1x1 zero-mask interior tile resolves");
+    CheckEq(res.level_offset_bytes, kI8RenderTmemOffset, "1x1 tile offset");
+    CheckEq(res.layout.width, 1u, "1x1 layout width");
+    CheckEq(res.layout.height, 1u, "1x1 layout height");
+    CheckEq(res.layout.row_bytes, 1u, "1x1 layout row bytes");
+    CheckEq(res.layout.level_bytes, 1u, "1x1 layout level bytes");
+    const View view = BuildView(fixture, tile, res, load_addr);
+    CheckEq(static_cast<uintptr_t>(view.addr - load_addr), 0x800u, "1x1 view offset");
+    CheckEq(view.size_bytes, 1u, "1x1 view size");
+    CheckEq(view.line_bytes, 1u, "1x1 view line size");
+    const RefI8Plan ref = PlanI8FromViewReference(view);
+    CheckEq(ref.width, 1u, "1x1 I8 import width");
+    CheckEq(ref.height, 1u, "1x1 I8 import height");
+    const N64TmemTriTextureSizes sizes = ComputeTriSizesFromView(view, tile, G_TX_CLAMP, G_TX_CLAMP);
+    CheckEq(sizes.width, 1u, "1x1 tri width");
+    CheckEq(sizes.height, 1u, "1x1 tri height");
+}
+
+void TestZeroMaskPartialInsufficientUnsupported() {
+    const std::vector<uint8_t> source = MakeSyntheticI8Source();
+    const uint8_t* load_addr = source.data() + kI8LoadSourceOffset;
+
+    // Partial rows clamp to whole rows (remaining 40 bytes -> one 32-byte row).
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture, kI8RenderTmemOffset + 40);
+        const N64TmemTileConfig tile = MakeI8InteriorTile();
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+        Check(res.found && res.interior_level, "single whole-row interior resolves");
+        CheckEq(res.level_bytes, 32u, "single whole-row usable bytes");
+        CheckEq(res.layout.height, 1u, "single whole-row clamped layout height");
+        CheckEq(res.layout.level_bytes, 32u, "single whole-row layout level bytes");
+        const View view = BuildView(fixture, tile, res, load_addr);
+        CheckEq(view.size_bytes, 32u, "single whole-row view size");
+        const RefI8Plan ref = PlanI8FromViewReference(view);
+        CheckEq(ref.width, 32u, "single whole-row import width");
+        CheckEq(ref.height, 1u, "single whole-row import height");
+        const N64TmemTriTextureSizes sizes = ComputeTriSizesFromView(view, tile, G_TX_CLAMP, G_TX_CLAMP);
+        CheckEq(sizes.width, 32u, "single whole-row tri width");
+        CheckEq(sizes.height, 1u, "single whole-row tri height");
+    }
+
+    // A trailing partial row is dropped, never over-read.
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture, kI8RenderTmemOffset + kI8InteriorBytes + 2);
+        const N64TmemTileConfig tile = MakeI8InteriorTile();
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+        Check(res.found && res.interior_level, "trailing partial-row interior resolves");
+        CheckEq(res.level_bytes, kI8InteriorBytes, "trailing partial row is dropped");
+        CheckEq(res.layout.height, kI8InteriorRows, "trailing partial row keeps 64 whole rows");
+    }
+
+    // Fewer than one row remains: fail closed without fallback.
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture, kI8RenderTmemOffset + 12);
+        const N64TmemTileConfig tile = MakeI8InteriorTile();
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+        Check(!res.found, "insufficient interior row bytes fails closed");
+        CheckEq(res.region_index, -1, "insufficient row failure leaves region unset");
+        Check(!res.interior_level && res.level_bytes == 0 && res.layout.level_bytes == 0,
+              "insufficient row failure clears interior layout");
+    }
+
+    // Unsupported format/size and invalid mask modes fail closed for interior tiles.
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture);
+        const N64TmemTileConfig i16 =
+            MakeTile(kI8RenderTmemWord, G_IM_FMT_I, G_IM_SIZ_16b, 0, 0, 4, kI8TileWidth, kI8TileHeight);
+        const N64TmemResolution i16Res = n64_tmem_resolve_tile(fixture.table, i16);
+        Check(!i16Res.found && !i16Res.interior_level, "unsupported I16 interior layout fails closed");
+
+        N64TmemTileConfig badMask = MakeI8InteriorTile();
+        badMask.masks = 16;
+        const N64TmemResolution badMaskRes = n64_tmem_resolve_tile(fixture.table, badMask);
+        Check(!badMaskRes.found, "mask exponent 16 fails closed");
+
+        N64TmemTileConfig badCoords = MakeI8InteriorTile();
+        badCoords.uls = 8.0f;
+        badCoords.lrs = 0.0f;
+        const N64TmemResolution badCoordsRes = n64_tmem_resolve_tile(fixture.table, badCoords);
+        Check(!badCoordsRes.found, "reversed tile coordinate range fails closed");
+
+        N64TmemTileConfig nanCoords = MakeI8InteriorTile();
+        nanCoords.lrs = std::numeric_limits<float>::quiet_NaN();
+        const N64TmemResolution nanRes = n64_tmem_resolve_tile(fixture.table, nanCoords);
+        Check(!nanRes.found, "NaN tile coordinate fails closed");
+
+        // Exact-base layout remains metadata-only even with invalid coordinates.
+        N64TmemTileConfig exactBad = badCoords;
+        exactBad.tmem = 0x0000;
+        exactBad.tmem_index = 0;
+        const N64TmemResolution exactBadRes = n64_tmem_resolve_tile(fixture.table, exactBad);
+        Check(exactBadRes.found && !exactBadRes.interior_level && exactBadRes.layout.width == 0,
+              "exact-base tile with invalid coordinates keeps legacy non-interior resolution");
+    }
+
+    // Single-axis zero-mask geometry: width 32 from coordinates, height 1 from
+    // equal T coordinates.
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture);
+        const N64TmemTileConfig tile =
+            MakeTile(kI8RenderTmemWord, G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, 4, 32, 1);
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+        Check(res.found && res.interior_level, "single-axis zero-mask interior resolves");
+        CheckEq(res.layout.width, 32u, "single-axis zero-mask layout width");
+        CheckEq(res.layout.height, 1u, "single-axis zero-mask layout height");
+        CheckEq(res.layout.row_bytes, 32u, "single-axis zero-mask row bytes");
+        CheckEq(res.layout.level_bytes, 32u, "single-axis zero-mask level bytes");
+    }
+
+    // Mixed axes: width from zero-mask coordinates, height from explicit mask.
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture);
+        const N64TmemTileConfig tile =
+            MakeTile(kI8RenderTmemWord, G_IM_FMT_I, G_IM_SIZ_8b, 0, 4, 3, 20, 32);
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+        Check(res.found && res.interior_level, "mixed zero-mask/explicit-mask interior resolves");
+        CheckEq(res.layout.width, 20u, "mixed-axis layout width from coordinates");
+        CheckEq(res.layout.height, 16u, "mixed-axis layout height from mask period");
+        CheckEq(res.layout.row_bytes, 20u, "mixed-axis layout packed row stride");
+        CheckEq(res.layout.level_bytes, 320u, "mixed-axis layout level bytes");
+    }
+
+    // Tile line stride smaller than the packed row width is invalid for a
+    // geometry-derived (masks=0) interior tile.
+    {
+        Fixture fixture{};
+        SetupI8LoadFixture(fixture);
+        const N64TmemTileConfig smallLine = MakeI8InteriorTile(2); // 16-byte line < 32-byte row
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, smallLine);
+        Check(!res.found && !res.interior_level, "tile line smaller than packed row fails closed");
+
+        const N64TmemTileConfig zeroLine = MakeI8InteriorTile(0);
+        const N64TmemResolution zeroRes = n64_tmem_resolve_tile(fixture.table, zeroLine);
+        Check(zeroRes.found && zeroRes.interior_level, "zero tile line does not reject explicit geometry");
+        CheckEq(zeroRes.layout.row_bytes, 32u, "zero tile line keeps packed row bytes");
+    }
+}
+
+void TestZeroMaskHDAndAddressEdgeCases() {
+    const std::vector<uint8_t> source = MakeSyntheticI8Source();
+    const uint8_t* load_addr = source.data() + kI8LoadSourceOffset;
+    Fixture fixture{};
+    SetupI8LoadFixture(fixture);
+    const N64TmemTileConfig tile = MakeI8InteriorTile();
+    const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+    Check(res.found && res.interior_level, "HD/address test base resolution");
+
+    // HD-scaled payloads keep the legacy payload view and skip interior layout.
+    const View hdView = BuildView(fixture, tile, res, load_addr, true);
+    Check(!hdView.interior_level, "HD-scaled view disables interior layout");
+    Check(!hdView.apply_address_offset, "HD-scaled view does not apply interior offset");
+    CheckEq(hdView.level_offset_bytes, 0u, "HD-scaled view clears level offset");
+    Check(hdView.addr == load_addr, "HD-scaled view address stays at payload base");
+    CheckEq(hdView.size_bytes, 4096u, "HD-scaled view keeps payload size");
+    CheckEq(hdView.line_bytes, 4096u, "HD-scaled view keeps payload line");
+    CheckEq(hdView.full_line_bytes, 4096u, "HD-scaled view keeps payload full line");
+    CheckEq(hdView.fallback_line_bytes, 32u, "HD-scaled view keeps tile fallback line");
+    CheckEq(hdView.orig_size_bytes, 4096u, "HD-scaled view keeps payload original size");
+
+    // Missing address suppresses only the pointer offset; interior sizing stays.
+    const View noAddrView = BuildView(fixture, tile, res, load_addr, false, false);
+    Check(noAddrView.addr == nullptr, "missing address yields null view address");
+    Check(noAddrView.interior_level, "missing address keeps interior layout metadata");
+    Check(!noAddrView.apply_address_offset, "missing address does not apply offset");
+    CheckEq(noAddrView.level_offset_bytes, 0x800u, "missing address preserves level offset metadata");
+    CheckEq(noAddrView.size_bytes, kI8InteriorBytes, "missing address keeps interior view size");
+    CheckEq(noAddrView.line_bytes, 32u, "missing address keeps interior row stride");
+
+    // Not-found resolution preserves payload parameters and never applies layout.
+    N64TmemResolution missing{};
+    N64TmemViewPlanParams params{};
+    params.has_addr = true;
+    params.payload_size_bytes = 123;
+    params.payload_line_size_bytes = 4;
+    params.payload_full_line_size_bytes = 5;
+    params.payload_orig_size_bytes = 6;
+    params.tile_line_size_bytes = 7;
+    const N64TmemViewPlan plan = n64_tmem_make_view_plan(missing, params);
+    Check(!plan.found && !plan.interior_level && !plan.apply_address_offset,
+          "not-found view plan is inert");
+    CheckEq(plan.size_bytes, 123u, "not-found view preserves payload size");
+    CheckEq(plan.line_size_bytes, 4u, "not-found view preserves payload line");
+    CheckEq(plan.full_image_line_size_bytes, 5u, "not-found view preserves payload full line");
+    CheckEq(plan.orig_size_bytes, 6u, "not-found view preserves payload original size");
+    CheckEq(plan.fallback_line_size_bytes, 7u, "not-found view preserves tile line fallback");
+}
+
+void TestZeroMaskOverlapNullAndSourceKey() {
+    std::vector<uint8_t> sourceA(4096, 0x11);
+    std::vector<uint8_t> sourceB(4096, 0x22);
+    Fixture fixture{};
+    n64_tmem_reset(fixture.table);
+    fixture.payloads.fill({});
+    const int regionA = fixture.RecordLoad(0x0000, 4096, 0, Payload{ 4096, 4096, 4096 });
+    const int regionB = fixture.RecordLoad(0x0080, 4096, 1, Payload{ 4096, 4096, 4096 });
+    Check(regionA != regionB, "overlapping load regions use distinct table entries");
+    const N64TmemTileConfig tile = MakeI8InteriorTile();
+    const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, tile);
+    Check(res.found && res.interior_level, "overlapping interior tile resolves");
+    CheckEq(res.region_index, regionB, "newest overlapping covering region wins");
+    CheckEq(res.level_offset_bytes, 0x400u, "overlapping interior offset relative to newer base");
+    CheckEq(res.level_bytes, 3072u, "overlapping interior remaining bytes");
+    CheckEq(res.layout.height, 96u, "overlapping interior clamped height");
+    const View view = BuildView(fixture, tile, res, sourceB.data());
+    CheckEq(static_cast<uintptr_t>(view.addr - sourceB.data()), 0x400u,
+            "overlapping view address relative to newer payload base");
+    Check(view.addr == sourceB.data() + 0x400 && view.addr != sourceA.data(),
+          "overlapping view address is payload-local to the newer load");
+
+    const N64TmemResolution onlyOld = n64_tmem_resolve_tile_if(
+        fixture.table, tile, [&](int index) { return index == regionA; });
+    Check(onlyOld.found && onlyOld.region_index == regionA && onlyOld.interior_level,
+          "usable predicate skips newer overlapping region and falls to older covering region");
+    CheckEq(onlyOld.level_offset_bytes, 0x800u, "older covering region offset");
+    CheckEq(onlyOld.layout.height, 64u, "older covering region clamped height");
+
+    const N64TmemResolution noneUsable = n64_tmem_resolve_tile_if(
+        fixture.table, tile, [](int) { return false; });
+    Check(!noneUsable.found && noneUsable.region_index == -1,
+          "no usable covering or fallback region resolves nothing");
+
+    const N64TmemSourceKey keyBefore = n64_tmem_make_source_key(res, fixture.table);
+    const int reloadB = fixture.RecordLoad(0x0080, 4096, 1, Payload{ 4096, 4096, 4096 });
+    CheckEq(reloadB, regionB, "same-base reload reuses region entry");
+    const N64TmemResolution afterReload = n64_tmem_resolve_tile(fixture.table, tile);
+    const N64TmemSourceKey keyAfter = n64_tmem_make_source_key(afterReload, fixture.table);
+    Check(!n64_tmem_source_key_equal(keyBefore, keyAfter), "same-base reload changes source key");
+    Check(n64_tmem_needs_import(false, keyAfter, true, keyBefore),
+          "same-base reload invalidates a previously imported slot");
+
+    // Zero-mask tile geometry identity: two tiles over the same load with the
+    // same resolved address and total byte size but different width/stride.
+    Fixture keyFixture{};
+    SetupI8LoadFixture(keyFixture);
+    const N64TmemTileConfig tileA = MakeI8InteriorTile(4); // 32x128 -> layout 32x64 row 32
+    const N64TmemTileConfig tileB = MakeTile(kI8RenderTmemWord, G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, 2,
+                                             16, 128); // -> layout 16x128 row 16
+    const N64TmemResolution resA = n64_tmem_resolve_tile(keyFixture.table, tileA);
+    const N64TmemResolution resB = n64_tmem_resolve_tile(keyFixture.table, tileB);
+    Check(resA.found && resB.found, "geometry identity fixtures resolve");
+    CheckEq(resA.layout.width, 32u, "geometry A layout width");
+    CheckEq(resA.layout.height, 64u, "geometry A layout height");
+    CheckEq(resA.layout.row_bytes, 32u, "geometry A layout row bytes");
+    CheckEq(resB.layout.width, 16u, "geometry B layout width");
+    CheckEq(resB.layout.height, 128u, "geometry B layout height");
+    CheckEq(resB.layout.row_bytes, 16u, "geometry B layout row bytes");
+    CheckEq(resA.level_bytes, resB.level_bytes, "geometry variants share total byte size");
+    const N64TmemSourceKey keyA = n64_tmem_make_source_key(resA, keyFixture.table);
+    const N64TmemSourceKey keyA2 = n64_tmem_make_source_key(resA, keyFixture.table);
+    const N64TmemSourceKey keyB = n64_tmem_make_source_key(resB, keyFixture.table);
+    Check(n64_tmem_source_key_equal(keyA, keyA2), "same geometry source key is stable");
+    Check(!n64_tmem_source_key_equal(keyA, keyB), "tile geometry change alters source key");
+    Check(n64_tmem_needs_import(false, keyB, true, keyA),
+          "tile geometry change invalidates the imported slot");
+    Check(!n64_tmem_needs_import(false, keyA2, true, keyA),
+          "unchanged geometry does not re-import");
+
+    // Invalid or missing region indices yield a safe zero-generation key.
+    const N64TmemSourceKey missingKey = n64_tmem_make_source_key(N64TmemResolution{}, fixture.table);
+    Check(!missingKey.found && missingKey.region_index == -1 && missingKey.generation == 0,
+          "missing resolution yields zero source key");
+    N64TmemResolution invalidIndex{};
+    invalidIndex.found = true;
+    invalidIndex.region_index = N64_TMEM_MAX_LOADED_REGIONS;
+    const N64TmemSourceKey invalidKey = n64_tmem_make_source_key(invalidIndex, fixture.table);
+    Check(invalidKey.generation == 0, "out-of-range region index yields zero generation");
+    N64TmemResolution negativeIndex{};
+    negativeIndex.found = true;
+    negativeIndex.region_index = -1;
+    const N64TmemSourceKey negativeKey = n64_tmem_make_source_key(negativeIndex, fixture.table);
+    Check(negativeKey.generation == 0, "negative region index yields zero generation");
+}
+
 void TestLegacyNegativeControl() {
     // Simulate the pre-fix two-slot rule directly: slot = tmem != 0, latest
     // nonzero-slot load wins, no interior level offset/layout.
@@ -678,6 +1311,12 @@ int main() {
     TestNullAddressUsablePredicate();
     TestLoadTileSpan();
     TestImageRectangleGeometry();
+    TestZeroMaskInteriorI8TileGeometry();
+    TestZeroMaskExplicitMaskAndStarfieldPreserved();
+    TestZeroMaskLegitimateOneByOnePreserved();
+    TestZeroMaskPartialInsufficientUnsupported();
+    TestZeroMaskHDAndAddressEdgeCases();
+    TestZeroMaskOverlapNullAndSourceKey();
     TestLegacyNegativeControl();
 
     if (g_failures != 0) {
