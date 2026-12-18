@@ -136,34 +136,41 @@ class SdkContractTests(unittest.TestCase):
                        "tile.uls, tile.ult, tile.lrs, tile.lrt",
                        "result.layout.height = rows",
                        "n64_tmem_format_bits",
-                       "layout.row_bytes = tile.line_size_bytes"):
+                       "layout.row_bytes = tile.line_size_bytes",
+                       "N64ImportDimensionParams", "n64_plan_import_dimensions"):
             self.assertIn(needle, tmem)
         cache = read("include/fast/texture_cache.h")
         for needle in ("uint32_t layout_width", "uint32_t layout_height",
-                       "uint32_t layout_row_bytes", "MakeTextureCacheKeyForLayout",
+                       "uint32_t layout_row_bytes", "uint32_t import_width",
+                       "uint32_t import_height", "MakeTextureCacheKeyForLayout",
                        "interiorLevel ? layoutWidth : 0u",
                        "interiorLevel ? layoutHeight : 0u",
-                       "interiorLevel ? layoutRowBytes : 0u"):
+                       "interiorLevel ? layoutRowBytes : 0u",
+                       "importWidth, importHeight"):
             self.assertIn(needle, cache)
         interp = read("src/fast/interpreter.cpp")
         start = interp.find("MakeTextureCacheKeyForLayout(")
         self.assertNotEqual(start, -1, "missing MakeTextureCacheKeyForLayout call")
-        end = interp.find("source.key.layout_row_bytes);", start)
-        self.assertNotEqual(end, -1, "missing cache-key layout argument tail")
-        block = " ".join(interp[start:end + len("source.key.layout_row_bytes);")].split())
+        end = interp.find("importDims.height);", start)
+        self.assertNotEqual(end, -1, "missing cache-key import-dimension argument tail")
+        block = " ".join(interp[start:end + len("importDims.height);")].split())
         self.assertIn(
             "source.interior_level, source.key.layout_width, "
-            "source.key.layout_height, source.key.layout_row_bytes)",
+            "source.key.layout_height, source.key.layout_row_bytes, "
+            "importDims.width, importDims.height)",
             block)
+        self.assertIn("static N64TmemImportDimensions PlanImportDimensionsForTile(", interp)
+        self.assertIn("n64_plan_import_dimensions(", interp)
 
     def test_tmem_import_trim_parity_contract(self):
         tmem = read("include/fast/n64_tmem.h")
-        for needle in ("N64TmemImportDimensions", "n64_tmem_trim_import_dimensions"):
+        for needle in ("N64TmemImportDimensions", "N64ImportDimensionParams",
+                       "n64_tmem_trim_import_dimensions", "n64_plan_import_dimensions"):
             self.assertTrue(needle in tmem, f"missing in n64_tmem.h: {needle}")
         plan_start = tmem.index("inline N64Rgba16ImportPlan n64_plan_rgba16_import(")
         plan_end = tmem.index("\n}\n", plan_start)
-        self.assertTrue("n64_tmem_trim_import_dimensions(" in tmem[plan_start:plan_end],
-                        "RGBA16 import plan does not use shared trim helper")
+        self.assertTrue("n64_plan_import_dimensions(" in tmem[plan_start:plan_end],
+                        "RGBA16 import plan does not use shared import dimension planner")
         interp = read("src/fast/interpreter.cpp")
         for fn in ("ImportTextureRgba32", "ImportTextureIA4", "ImportTextureIA8",
                    "ImportTextureIA16", "ImportTextureI4", "ImportTextureI8",
@@ -171,8 +178,10 @@ class SdkContractTests(unittest.TestCase):
             start = interp.index(f"void Interpreter::{fn}(")
             end = interp.index("\n}\n", start)
             body = interp[start:end]
-            self.assertTrue("n64_tmem_trim_import_dimensions(" in body,
-                            f"{fn} does not use shared import trim helper")
+            self.assertTrue("PlanImportDimensionsForTile(" in body,
+                            f"{fn} does not use shared import dimension planner")
+            self.assertTrue("width = dims.width;" in body and "height = dims.height;" in body,
+                            f"{fn} does not assign planned dimensions")
 
     def test_templates_use_captured_alpha_for_dynamic_threshold(self):
         expected = {

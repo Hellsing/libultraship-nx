@@ -1527,6 +1527,31 @@ void TestZeroMaskInteriorLineStrideFormatsAndGuards() {
     }
 }
 
+N64ImportDimensionParams MakeImportDimensionParams(uint8_t fmt, uint8_t siz,
+                                                   const View& view, const N64TmemTileConfig& tile,
+                                                   uint8_t cms, uint8_t cmt,
+                                                   float h_byte_scale = 1.0f,
+                                                   float v_pixel_scale = 1.0f) {
+    N64ImportDimensionParams p{};
+    p.fmt = fmt;
+    p.siz = siz;
+    p.size_bytes = view.size_bytes;
+    p.line_size_bytes = view.line_bytes;
+    p.full_image_line_size_bytes = view.full_line_bytes;
+    p.fallback_line_size_bytes = view.fallback_line_bytes;
+    p.uls = tile.uls;
+    p.ult = tile.ult;
+    p.lrs = tile.lrs;
+    p.lrt = tile.lrt;
+    p.masks = tile.masks;
+    p.maskt = tile.maskt;
+    p.cms = cms;
+    p.cmt = cmt;
+    p.h_byte_scale = h_byte_scale;
+    p.v_pixel_scale = v_pixel_scale;
+    return p;
+}
+
 void TestImportTrimDimensionsParity() {
     const std::vector<uint8_t> source = MakeSyntheticParticleSource();
     Fixture fixture{};
@@ -1536,31 +1561,44 @@ void TestImportTrimDimensionsParity() {
                        Payload{ kParticleLoadBytes, kParticleLoadBytes, kParticleLoadBytes,
                                 kParticleLoadBytes });
     // Exact-base I4 tile at TMEM 0x100 with stale 32x32 TileSize and line 1:
-    // ImportTextureI4 starts from the 16x256 payload view; the clamp trim
-    // must crop it to the 16x32 size used for UV normalization by tri sizing.
+    // the importer planner starts from the 16x256 payload view and crops it to
+    // the 16x32 size used for UV normalization by tri sizing. The stale clamp
+    // must not pair an untrimmed 16x256 upload with a 16x32 UV denominator.
     const N64TmemTileConfig exact =
         MakeTile(0x0100, G_IM_FMT_I, G_IM_SIZ_4b, 0, 0, 1, 32, 32);
     const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, exact);
     Check(res.found && !res.interior_level, "trim parity exact-base I4 tile resolves");
     const View view = BuildView(fixture, exact, res, source.data());
     const RefI4Plan imported = PlanI4FromViewReference(view);
-    CheckEq(imported.width, 16u, "trim parity imported I4 width before clamp trim");
-    CheckEq(imported.height, 256u, "trim parity imported I4 height before clamp trim");
-    CheckEq(imported.stride_bytes, 8u, "trim parity imported I4 stride");
-    const uint32_t tile_w = n64_get_tile_size_from_coordinates(exact.uls, exact.lrs);
-    const uint32_t tile_h = n64_get_tile_size_from_coordinates(exact.ult, exact.lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        imported.width, imported.height, tile_w, tile_h, exact.masks, exact.maskt,
-        G_TX_CLAMP, G_TX_CLAMP, 1.0f, 1.0f);
-    CheckEq(trimmed.width, 16u, "trim parity I4 trim width");
-    CheckEq(trimmed.height, 32u, "trim parity I4 trim height");
+    CheckEq(imported.width, 16u, "trim parity raw I4 width before clamp trim");
+    CheckEq(imported.height, 256u, "trim parity raw I4 height before clamp trim");
+    CheckEq(imported.stride_bytes, 8u, "trim parity raw I4 stride");
+    const N64ImportDimensionParams params =
+        MakeImportDimensionParams(G_IM_FMT_I, G_IM_SIZ_4b, view, exact, G_TX_CLAMP, G_TX_CLAMP);
+    const N64TmemImportDimensions planned = n64_plan_import_dimensions(params);
+    CheckEq(planned.width, 16u, "import planner I4 trim width");
+    CheckEq(planned.height, 32u, "import planner I4 trim height");
     const N64TmemTriTextureSizes sizes =
         ComputeTriSizesFromView(view, exact, G_TX_CLAMP, G_TX_CLAMP);
-    CheckEq(sizes.width, trimmed.width, "trim parity I4 tri width equals imported trim width");
-    CheckEq(sizes.height, trimmed.height, "trim parity I4 tri height equals imported trim height");
-    // Sampling t=15 with normalized V (15/32) of the trimmed 16x32 upload
-    // reaches source row 15, not row 120 of the untrimmed 16x256 payload.
-    bool sampled_ok = view.addr != nullptr && trimmed.width == 16u && trimmed.height == 32u;
+    CheckEq(sizes.width, planned.width, "tri width matches planned I4 upload width");
+    CheckEq(sizes.height, planned.height, "tri height matches planned I4 upload height");
+
+    // Normalized bottom V with the trimmed upload (height 32) addresses row
+    // 15; the old mixed geometry (upload 256, tri denominator 32) addresses
+    // row 120. The asymmetric fixture must distinguish those rows.
+    const uint32_t upload_h = planned.height;
+    const uint32_t norm_num = 15u;
+    const uint32_t norm_den = sizes.height;
+    const uint32_t trimmed_row = upload_h > 0 ? (norm_num * upload_h) / norm_den : 0u;
+    const uint32_t old_row = imported.height > 0 ? (norm_num * imported.height) / norm_den : 0u;
+    CheckEq(trimmed_row, 15u, "planned upload maps bottom V to row 15");
+    CheckEq(old_row, 120u, "untrimmed upload would map bottom V to row 120");
+    Check(ExpectedParticleNibble(source, kParticleLoadBytes, 1u, trimmed_row) !=
+              ExpectedParticleNibble(source, kParticleLoadBytes, 1u, old_row),
+          "asymmetric fixture distinguishes row 15 from row 120");
+    // Decode the planned trimmed crop (width x height from the payload address
+    // with row stride 8) and verify rows 0..15 come from the top of the block.
+    bool sampled_ok = view.addr != nullptr && planned.width == 16u && planned.height == 32u;
     for (uint32_t y = 0; y < 16u && sampled_ok; ++y) {
         for (uint32_t x = 0; x < 16u; ++x) {
             const uint32_t clr_idx = y * (imported.stride_bytes * 2u) + x;
@@ -1573,7 +1611,77 @@ void TestImportTrimDimensionsParity() {
             }
         }
     }
-    Check(sampled_ok, "trim parity trimmed I4 samples rows 0..15 of payload");
+    Check(sampled_ok, "planned I4 crop samples rows 0..15 of payload");
+
+    // Planner formula coverage across formats (same dimensions the importers
+    // upload): RGBA16/32, IA4, CI4/CI8, plus mask-period and invalid cases.
+    {
+        View v = view;
+        N64TmemTileConfig t = exact;
+        t.uls = 0; t.ult = 0; t.lrs = 15 * 4.0f; t.lrt = 7 * 4.0f; // 16x8
+        v.line_bytes = 8; v.full_line_bytes = 8; v.size_bytes = 2048; v.fallback_line_bytes = 8;
+        const N64TmemImportDimensions rgba16 = n64_plan_import_dimensions(
+            MakeImportDimensionParams(G_IM_FMT_RGBA, G_IM_SIZ_16b, v, t, G_TX_CLAMP, G_TX_CLAMP));
+        CheckEq(rgba16.width, 4u, "import planner RGBA16 width");
+        CheckEq(rgba16.height, 8u, "import planner RGBA16 clamp height");
+
+        t.lrs = 7 * 4.0f; t.lrt = 3 * 4.0f; // 8x4
+        const N64TmemImportDimensions rgba32 = n64_plan_import_dimensions(
+            MakeImportDimensionParams(G_IM_FMT_RGBA, G_IM_SIZ_32b, v, t, G_TX_CLAMP, G_TX_CLAMP));
+        CheckEq(rgba32.width, 2u, "import planner RGBA32 width");
+        CheckEq(rgba32.height, 4u, "import planner RGBA32 clamp height");
+
+        t.lrs = 15 * 4.0f; t.lrt = 31 * 4.0f; // 16x32
+        const N64TmemImportDimensions ia4 = n64_plan_import_dimensions(
+            MakeImportDimensionParams(G_IM_FMT_IA, G_IM_SIZ_4b, v, t, G_TX_CLAMP, G_TX_CLAMP));
+        CheckEq(ia4.width, 16u, "import planner IA4 width");
+        CheckEq(ia4.height, 32u, "import planner IA4 clamp height");
+
+        const N64TmemImportDimensions ci4 = n64_plan_import_dimensions(
+            MakeImportDimensionParams(G_IM_FMT_CI, G_IM_SIZ_4b, v, t, G_TX_CLAMP, G_TX_CLAMP));
+        CheckEq(ci4.width, 16u, "import planner CI4 width");
+        CheckEq(ci4.height, 32u, "import planner CI4 clamp height");
+
+        t.lrs = 7 * 4.0f; t.lrt = 31 * 4.0f; // 8x32
+        const N64TmemImportDimensions ci8 = n64_plan_import_dimensions(
+            MakeImportDimensionParams(G_IM_FMT_CI, G_IM_SIZ_8b, v, t, G_TX_CLAMP, G_TX_CLAMP));
+        CheckEq(ci8.width, 8u, "import planner CI8 width");
+        CheckEq(ci8.height, 32u, "import planner CI8 clamp height");
+
+        // Unclamped tile keeps the full 16x256 payload dimensions.
+        N64TmemTileConfig unclamped = exact;
+        unclamped.lrs = 15 * 4.0f; unclamped.lrt = 255 * 4.0f;
+        v.size_bytes = 2048; v.line_bytes = 2048; v.full_line_bytes = 2048; v.fallback_line_bytes = 8;
+        const N64TmemImportDimensions full = n64_plan_import_dimensions(
+            MakeImportDimensionParams(G_IM_FMT_I, G_IM_SIZ_4b, v, unclamped, 0, 0));
+        CheckEq(full.width, 16u, "import planner unclamped I4 width");
+        CheckEq(full.height, 256u, "import planner unclamped I4 height");
+
+        // Mask-period trim on CI8: 64x64 -> 32x32 for masks 5/5.
+        N64TmemTileConfig masked = t;
+        masked.lrs = 31 * 4.0f; masked.lrt = 31 * 4.0f; // 32x32
+        masked.masks = 5; masked.maskt = 5;
+        const N64TmemImportDimensions m = n64_plan_import_dimensions(
+            MakeImportDimensionParams(G_IM_FMT_CI, G_IM_SIZ_8b, v, masked, G_TX_CLAMP, G_TX_CLAMP));
+        CheckEq(m.width, 8u, "import planner mask/CLAMP width stays line width");
+        CheckEq(m.height, 32u, "import planner mask/CLAMP height");
+        {
+            View v64 = v;
+            v64.line_bytes = 64; v64.full_line_bytes = 64; v64.size_bytes = 4096;
+            v64.fallback_line_bytes = 64;
+            N64TmemTileConfig tile64 = masked;
+            tile64.lrs = 31 * 4.0f; tile64.lrt = 31 * 4.0f; // clamp 32x32, masks 5
+            const N64TmemImportDimensions mm = n64_plan_import_dimensions(
+                MakeImportDimensionParams(G_IM_FMT_CI, G_IM_SIZ_8b, v64, tile64, G_TX_CLAMP, G_TX_CLAMP));
+            CheckEq(mm.width, 32u, "import planner mask period trims width 64 to 32");
+            CheckEq(mm.height, 32u, "import planner mask period trims height 64 to 32");
+        }
+
+        const N64TmemImportDimensions invalid = n64_plan_import_dimensions(
+            MakeImportDimensionParams(G_IM_FMT_RGBA, G_IM_SIZ_4b, v, exact, G_TX_CLAMP, G_TX_CLAMP));
+        CheckEq(invalid.width, 0u, "import planner unsupported format width is zero");
+        CheckEq(invalid.height, 0u, "import planner unsupported format height is zero");
+    }
 
     // Shared trim helper covers mask-period, CLAMP axis, and pyramid-like
     // paths consistently for importers and tri sizing.
@@ -1785,6 +1893,8 @@ void TestZeroMaskTextureCacheKeyGeometry() {
     CheckEq(legacyA.layout_width, 0u, "legacy cache key defaults layout width to zero");
     CheckEq(legacyA.layout_height, 0u, "legacy cache key defaults layout height to zero");
     CheckEq(legacyA.layout_row_bytes, 0u, "legacy cache key defaults layout row bytes to zero");
+    CheckEq(legacyA.import_width, 0u, "legacy cache key defaults import width to zero");
+    CheckEq(legacyA.import_height, 0u, "legacy cache key defaults import height to zero");
     Check(!(legacyA == keyA), "geometry-aware cache key differs from legacy key");
 
     const TextureCacheKey layoutInterior = MakeTextureCacheKeyForLayout(
@@ -1794,6 +1904,20 @@ void TestZeroMaskTextureCacheKeyGeometry() {
     Check(layoutInterior == keyA, "interior layout helper forwards geometry to key");
     Check(layoutNonInterior == legacyA, "non-interior layout helper zeroes geometry in key");
 
+    // Trim-dependent upload dimensions are part of the cache identity even
+    // when the address, format, size and interior layout are identical.
+    const TextureCacheKey trimA = MakeTextureCacheKeyForLayout(
+        addr, G_IM_FMT_I, G_IM_SIZ_4b, 0, nullptr, nullptr, 2048u, false, 0u, 0u, 0u, 16u, 32u);
+    const TextureCacheKey trimB = MakeTextureCacheKeyForLayout(
+        addr, G_IM_FMT_I, G_IM_SIZ_4b, 0, nullptr, nullptr, 2048u, false, 0u, 0u, 0u, 16u, 256u);
+    const TextureCacheKey trimA2 = MakeTextureCacheKeyForLayout(
+        addr, G_IM_FMT_I, G_IM_SIZ_4b, 0, nullptr, nullptr, 2048u, false, 0u, 0u, 0u, 16u, 32u);
+    CheckEq(trimA.import_width, 16u, "import-dimension cache key width");
+    CheckEq(trimA.import_height, 32u, "import-dimension cache key height");
+    Check(trimA == trimA2, "same trimmed import dimensions produce equal keys");
+    Check(!(trimA == trimB), "cache key distinguishes trimmed vs untrimmed upload height");
+    Check(!(trimA == legacyA), "trimmed import key differs from legacy zero-dimension key");
+
     TextureCacheKey aggregate{};
     aggregate.texture_addr = addr;
     aggregate.fmt = G_IM_FMT_I;
@@ -1801,6 +1925,20 @@ void TestZeroMaskTextureCacheKeyGeometry() {
     CheckEq(aggregate.layout_width, 0u, "default TextureCacheKey layout width is zero");
     CheckEq(aggregate.layout_height, 0u, "default TextureCacheKey layout height is zero");
     CheckEq(aggregate.layout_row_bytes, 0u, "default TextureCacheKey layout row bytes is zero");
+    CheckEq(aggregate.import_width, 0u, "default TextureCacheKey import width is zero");
+    CheckEq(aggregate.import_height, 0u, "default TextureCacheKey import height is zero");
+
+    {
+        GfxTextureCache trimCache;
+        TextureCacheNode* trimSlots[2] = { nullptr, nullptr };
+        trimCache.Clear(trimSlots, 2);
+        TextureCacheNode* tA = trimCache.Insert(trimA, 11);
+        TextureCacheNode* tB = trimCache.Insert(trimB, 12);
+        Check(tA != nullptr && tB != nullptr, "trim-dimension cache entries insert");
+        CheckEq(trimCache.map.size(), size_t{ 2 }, "trim-dimension cache keeps two distinct entries");
+        Check(trimCache.Find(trimA) != nullptr && trimCache.Find(trimB) != nullptr,
+              "trim-dimension cache finds both dimension variants");
+    }
 
     // Cache-map integration: same address, format, palette and byte size but
     // different interior geometry must be two distinct live entries.
