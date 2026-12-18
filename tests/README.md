@@ -63,11 +63,13 @@ python tests/run_texture_cache_host_test.py
   16-texel line-stride view with asymmetric odd-row texel checks, source-key
   geometry assertions, 16b/32b format variants, and fail-closed guards for
   lines that cannot hold a whole texel. Import-dimension parity fixtures check
-  that the shared wrap-period/pyramid/clamp trim helper crops an exact-base I4
-  view from 16x256 to 16x32 before UV normalization, samples only rows 0..15,
-  and matches tri sizing; the SDK contract test requires every raw importer
-  (RGBA32, IA4/IA8/IA16, I4/I8, Ci4/Ci8) and the RGBA16 plan to call the
-  shared trim helper.
+  the portable `n64_plan_import_dimensions` planner across I4, RGBA16/32,
+  IA4, CI4/CI8, mask/CLAMP/unclamped/unsupported cases and the exact-base I4
+  stale-tile crop (16x256 planned to 16x32, normalized bottom V row 15 versus
+  the old mixed-geometry row 120); texture-cache keys include the planned
+  import width/height and keep trimmed vs untrimmed uploads as distinct map
+  entries. The SDK contract test requires every raw importer (RGBA32,
+  IA4/IA8/IA16, I4/I8, Ci4/Ci8) and the RGBA16 plan to use the shared planner.
 * `tests/run_texture_cache_host_test.py` - compiles the extracted
   `include/fast/texture_cache.h` core and real RGBA16 decoder helpers under
   strict ASan+UBSan (`-fno-sanitize-recover=undefined`) with synthetic mutable

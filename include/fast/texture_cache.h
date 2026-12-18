@@ -23,6 +23,11 @@ struct TextureCacheKey {
     uint32_t layout_width = 0;
     uint32_t layout_height = 0;
     uint32_t layout_row_bytes = 0;
+    // Effective uploaded dimensions after clamp/mask/pyramid trim. Tile state
+    // (CLAMP, TileSize, mask period) can crop the same source load to different
+    // sizes; non-raw importers pass these so cached uploads cannot alias.
+    uint32_t import_width = 0;
+    uint32_t import_height = 0;
 
     bool operator==(const TextureCacheKey&) const noexcept = default;
 
@@ -58,7 +63,8 @@ inline TextureCacheKey MakeTextureCacheKey(const uint8_t* origAddr, uint8_t fmt,
                                            uint8_t paletteIndex, const uint8_t* paletteDram0,
                                            const uint8_t* paletteDram1, uint32_t origSizeBytes,
                                            uint32_t layoutWidth = 0, uint32_t layoutHeight = 0,
-                                           uint32_t layoutRowBytes = 0) {
+                                           uint32_t layoutRowBytes = 0, uint32_t importWidth = 0,
+                                           uint32_t importHeight = 0) {
     TextureCacheKey key{};
     key.texture_addr = origAddr;
     if (fmt == 2) { // G_IM_FMT_CI
@@ -78,19 +84,23 @@ inline TextureCacheKey MakeTextureCacheKey(const uint8_t* origAddr, uint8_t fmt,
     key.layout_width = layoutWidth;
     key.layout_height = layoutHeight;
     key.layout_row_bytes = layoutRowBytes;
+    key.import_width = importWidth;
+    key.import_height = importHeight;
     return key;
 }
 
 // Interior TMEM resolutions carry layout identity; exact-base, fallback and
-// HD-scaled (non-interior) views keep the legacy zero geometry key.
+// HD-scaled (non-interior) views keep the legacy zero geometry key. Imported
+// dimensions are carried for every non-raw importer.
 inline TextureCacheKey MakeTextureCacheKeyForLayout(
         const uint8_t* origAddr, uint8_t fmt, uint8_t siz, uint8_t paletteIndex,
         const uint8_t* paletteDram0, const uint8_t* paletteDram1, uint32_t origSizeBytes,
-        bool interiorLevel, uint32_t layoutWidth, uint32_t layoutHeight, uint32_t layoutRowBytes) {
+        bool interiorLevel, uint32_t layoutWidth, uint32_t layoutHeight, uint32_t layoutRowBytes,
+        uint32_t importWidth = 0, uint32_t importHeight = 0) {
     return MakeTextureCacheKey(origAddr, fmt, siz, paletteIndex, paletteDram0, paletteDram1,
                                origSizeBytes, interiorLevel ? layoutWidth : 0u,
                                interiorLevel ? layoutHeight : 0u,
-                               interiorLevel ? layoutRowBytes : 0u);
+                               interiorLevel ? layoutRowBytes : 0u, importWidth, importHeight);
 }
 
 struct GfxTextureCache {

@@ -405,11 +405,20 @@ inline uint32_t n64_get_effective_line_size(uint32_t lineSizeBytes, uint32_t ful
 
 inline bool n64_is_pyramid_like(uint32_t width, uint32_t height, uint32_t tileW, uint32_t tileH,
                                 float hByteScale, float vPixelScale) {
-    const float hs = hByteScale > 0.0f ? hByteScale : 1.0f;
-    const float vs = vPixelScale > 0.0f ? vPixelScale : 1.0f;
-    const uint32_t loadedPixels = static_cast<uint32_t>(width / hs) * static_cast<uint32_t>(height / vs);
-    const uint32_t renderedPixels = tileW * tileH;
-    return renderedPixels > 0 && loadedPixels > renderedPixels && loadedPixels * 8 < renderedPixels * 13;
+    const float hs = (std::isfinite(hByteScale) && hByteScale > 0.0f) ? hByteScale : 1.0f;
+    const float vs = (std::isfinite(vPixelScale) && vPixelScale > 0.0f) ? vPixelScale : 1.0f;
+    const double widthScaled = static_cast<double>(width) / static_cast<double>(hs);
+    const double heightScaled = static_cast<double>(height) / static_cast<double>(vs);
+    if (!std::isfinite(widthScaled) || !std::isfinite(heightScaled) ||
+        widthScaled < 0.0 || heightScaled < 0.0) {
+        return false;
+    }
+    const double loadedPixels =
+        (widthScaled > 4294967295.0 ? 4294967295.0 : widthScaled) *
+        (heightScaled > 4294967295.0 ? 4294967295.0 : heightScaled);
+    const double renderedPixels = static_cast<double>(tileW) * static_cast<double>(tileH);
+    return renderedPixels > 0.0 && loadedPixels > renderedPixels &&
+           loadedPixels * 8.0 < renderedPixels * 13.0;
 }
 
 struct N64TmemImportDimensions {
@@ -442,6 +451,95 @@ inline N64TmemImportDimensions n64_tmem_trim_import_dimensions(
         out.height = tile_h;
     }
     return out;
+}
+
+struct N64ImportDimensionParams {
+    uint8_t fmt = 0;
+    uint8_t siz = 0;
+    uint32_t size_bytes = 0;
+    uint32_t line_size_bytes = 0;
+    uint32_t full_image_line_size_bytes = 0;
+    uint32_t fallback_line_size_bytes = 0;
+    float uls = 0.0f;
+    float ult = 0.0f;
+    float lrs = 0.0f;
+    float lrt = 0.0f;
+    uint8_t masks = 0;
+    uint8_t maskt = 0;
+    uint8_t cms = 0;
+    uint8_t cmt = 0;
+    float h_byte_scale = 1.0f;
+    float v_pixel_scale = 1.0f;
+};
+
+// Portable import-dimension planner shared by the raw texture importers and
+// the texture cache key. It mirrors the importer's effective-line selection,
+// format pixel packing, CI horizontal byte scale, and clamp/mask/pyramid trim.
+inline N64TmemImportDimensions n64_plan_import_dimensions(const N64ImportDimensionParams& p) {
+    const uint32_t line =
+        ((p.line_size_bytes != p.size_bytes ||
+          p.full_image_line_size_bytes != p.size_bytes) && p.line_size_bytes > 0)
+            ? p.line_size_bytes
+            : p.fallback_line_size_bytes;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    auto set_from_line = [&](uint32_t widthMul, uint32_t widthDiv) {
+        const uint32_t base = widthDiv != 0 ? line / widthDiv : 0u;
+        width = base * widthMul;
+        height = line > 0 ? p.size_bytes / line : 0u;
+    };
+    switch (p.fmt) {
+        case G_IM_FMT_RGBA:
+            if (p.siz == G_IM_SIZ_16b) {
+                set_from_line(1, 2);
+            } else if (p.siz == G_IM_SIZ_32b) {
+                set_from_line(1, 4);
+            }
+            break;
+        case G_IM_FMT_IA:
+            if (p.siz == G_IM_SIZ_4b) {
+                set_from_line(2, 1);
+            } else if (p.siz == G_IM_SIZ_8b) {
+                set_from_line(1, 1);
+            } else if (p.siz == G_IM_SIZ_16b) {
+                set_from_line(1, 2);
+            }
+            break;
+        case G_IM_FMT_I:
+            if (p.siz == G_IM_SIZ_4b) {
+                set_from_line(2, 1);
+            } else if (p.siz == G_IM_SIZ_8b) {
+                set_from_line(1, 1);
+            }
+            break;
+        case G_IM_FMT_CI:
+            if (p.siz == G_IM_SIZ_4b || p.siz == G_IM_SIZ_8b) {
+                uint32_t scaledLine = line;
+                if (std::isfinite(p.h_byte_scale) && p.h_byte_scale > 0.0f &&
+                    p.h_byte_scale != 1.0f) {
+                    const double scaled = static_cast<double>(scaledLine) *
+                                          static_cast<double>(p.h_byte_scale);
+                    scaledLine = scaled > 4294967295.0 ? 4294967295u
+                                                       : static_cast<uint32_t>(scaled);
+                }
+                width = p.siz == G_IM_SIZ_4b ? scaledLine * 2u : scaledLine;
+                height = scaledLine > 0 ? p.size_bytes / scaledLine : 0u;
+            } else if (p.siz == G_IM_SIZ_16b) {
+                set_from_line(1, 2);
+            } else if (p.siz == G_IM_SIZ_32b) {
+                set_from_line(1, 4);
+            }
+            break;
+        default:
+            break;
+    }
+    if (width == 0 || height == 0) {
+        return {};
+    }
+    const uint32_t tile_w = n64_get_tile_size_from_coordinates(p.uls, p.lrs);
+    const uint32_t tile_h = n64_get_tile_size_from_coordinates(p.ult, p.lrt);
+    return n64_tmem_trim_import_dimensions(width, height, tile_w, tile_h, p.masks, p.maskt,
+                                           p.cms, p.cmt, p.h_byte_scale, p.v_pixel_scale);
 }
 
 inline uint8_t n64_scale_5_8(uint32_t value) {
@@ -717,23 +815,35 @@ struct N64Rgba16ImportPlan {
 // Portable extraction of the RGBA16 import sizing logic used by the interpreter.
 inline N64Rgba16ImportPlan n64_plan_rgba16_import(const N64Rgba16ImportParams& p) {
     N64Rgba16ImportPlan plan{};
-    uint32_t widthBytes = n64_get_effective_line_size(p.line_size_bytes, p.full_image_line_size_bytes,
-                                                       p.size_bytes, p.fallback_line_size_bytes);
-    uint32_t width = widthBytes / 2;
-    uint32_t height = widthBytes > 0 ? p.size_bytes / widthBytes : 0;
+    const uint32_t widthBytes =
+        n64_get_effective_line_size(p.line_size_bytes, p.full_image_line_size_bytes,
+                                    p.size_bytes, p.fallback_line_size_bytes);
+    N64ImportDimensionParams dimParams{};
+    dimParams.fmt = G_IM_FMT_RGBA;
+    dimParams.siz = G_IM_SIZ_16b;
+    dimParams.size_bytes = p.size_bytes;
+    dimParams.line_size_bytes = p.line_size_bytes;
+    dimParams.full_image_line_size_bytes = p.full_image_line_size_bytes;
+    dimParams.fallback_line_size_bytes = p.fallback_line_size_bytes;
+    dimParams.uls = p.uls;
+    dimParams.ult = p.ult;
+    dimParams.lrs = p.lrs;
+    dimParams.lrt = p.lrt;
+    dimParams.masks = p.masks;
+    dimParams.maskt = p.maskt;
+    dimParams.cms = p.cms;
+    dimParams.cmt = p.cmt;
+    dimParams.h_byte_scale = p.h_byte_scale;
+    dimParams.v_pixel_scale = p.v_pixel_scale;
+    const N64TmemImportDimensions dims = n64_plan_import_dimensions(dimParams);
+    const uint32_t width = dims.width;
+    const uint32_t height = dims.height;
 
-    const uint32_t tile_w = n64_get_tile_size_from_coordinates(p.uls, p.lrs);
-    const uint32_t tile_h = n64_get_tile_size_from_coordinates(p.ult, p.lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        width, height, tile_w, tile_h, p.masks, p.maskt, p.cms, p.cmt,
-        p.h_byte_scale, p.v_pixel_scale);
-    width = trimmed.width;
-    height = trimmed.height;
-
-    // A single line of pixels should not equal the entire image (height == 1 non-withstanding)
+    // A single line of pixels should not equal the entire image (height == 1 non-withstanding).
+    // Use the untrimmed row stride so a width clamp cannot corrupt the source stride.
     uint32_t fullImageLineSizeBytes = p.full_image_line_size_bytes;
     if (fullImageLineSizeBytes == p.size_bytes) {
-        fullImageLineSizeBytes = width * 2;
+        fullImageLineSizeBytes = widthBytes;
     }
 
     plan.width = width;

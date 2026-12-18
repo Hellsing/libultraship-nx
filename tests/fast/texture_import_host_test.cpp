@@ -1372,8 +1372,8 @@ void TestZeroMaskInteriorLineStrideParticleTiles() {
                                                   kParticleLoadBytes, kParticleLoadBytes });
     Check(load1 >= 0 && load2 >= 0 && load1 != load2, "particle fixture records two load regions");
 
-    // Tile 0 (TMEM 0xB0, 16x256 explicit coords): unchanged 16x64-byte-row view
-    // covering five 16-row sprite blocks (640 bytes).
+    // Tile 0 (TMEM 0xB0, 16x256 explicit coords): unchanged 16x80 view at
+    // 8 bytes per row covering five 16-row sprite blocks (640 bytes).
     {
         const N64TmemTileConfig tile0 =
             MakeTile(0x00B0, G_IM_FMT_I, G_IM_SIZ_4b, 0, 0, 1, 16, 256);
@@ -1451,6 +1451,9 @@ void TestZeroMaskInteriorLineStrideParticleTiles() {
         const bool range_ok =
             ByteOffset(source.data(), view.addr) + view.size_bytes <= source.size();
         Check(range_ok, "particle tile 1 view range stays in source");
+        if (!range_ok) {
+            continue;
+        }
         const RefI4Plan ref = PlanI4FromViewReference(view);
         CheckEq(ref.width, 16u, "particle tile 1 import width");
         CheckEq(ref.height, tile1_height[i], "particle tile 1 import height");

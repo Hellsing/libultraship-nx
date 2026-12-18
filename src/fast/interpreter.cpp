@@ -324,6 +324,36 @@ static uint32_t GetTileSizeFromCoordinates(float low, float high) {
     return n64_get_tile_size_from_coordinates(low, high);
 }
 
+static N64TmemImportDimensions PlanImportDimensionsForTile(
+    const RDP* rdp, int tile, uint8_t fmt, uint8_t siz, const ResolvedTextureSource& source) {
+    N64ImportDimensionParams params{};
+    params.fmt = fmt;
+    params.siz = siz;
+    params.size_bytes = source.texture.size_bytes;
+    params.line_size_bytes = source.texture.line_size_bytes;
+    params.full_image_line_size_bytes = source.texture.full_image_line_size_bytes;
+    params.fallback_line_size_bytes = source.fallback_line_size_bytes;
+    if ((fmt == G_IM_FMT_RGBA || fmt == G_IM_FMT_CI) && siz == G_IM_SIZ_32b &&
+        !source.interior_level) {
+        params.fallback_line_size_bytes *= 2u;
+    }
+    if (rdp != nullptr && tile >= 0 && tile < 8) {
+        const auto& tileState = rdp->texture_tile[tile];
+        params.uls = tileState.uls;
+        params.ult = tileState.ult;
+        params.lrs = tileState.lrs;
+        params.lrt = tileState.lrt;
+        params.masks = tileState.masks;
+        params.maskt = tileState.maskt;
+        params.cms = tileState.cms;
+        params.cmt = tileState.cmt;
+    }
+    const RawTexMetadata* metadata = source.texture.raw_tex_metadata;
+    params.h_byte_scale = metadata != nullptr ? metadata->h_byte_scale : 1.0f;
+    params.v_pixel_scale = metadata != nullptr ? metadata->v_pixel_scale : 1.0f;
+    return n64_plan_import_dimensions(params);
+}
+
 ResolvedTextureSource Interpreter::ResolveTextureSource(int tile) const {
     ResolvedTextureSource source{};
     const auto& tileState = mRdp->texture_tile[tile];
@@ -469,23 +499,13 @@ void Interpreter::ImportTextureRgba32(int tile, bool importReplacement, const Re
 
     uint32_t widthBytes = GetEffectiveLineSize(line_size_bytes, full_image_line_size_bytes, size_bytes,
                                                source.fallback_line_size_bytes * (source.interior_level ? 1 : 2));
-    uint32_t width = widthBytes / 4;
-    uint32_t height = widthBytes > 0 ? size_bytes / widthBytes : 0;
-
-    // Clamp to the rendered region only when the loaded buffer is ~1.33x of it (mipmap
-    // pyramid signature). Window-scrolling tiles have loaded ≈ rendered or loaded >> rendered;
-    // skip both. CLAMP wrap mode always opts in.
-    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
-        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
-        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
-    width = trimmed.width;
-    height = trimmed.height;
+    const N64TmemImportDimensions dims =
+        PlanImportDimensionsForTile(mRdp, tile, G_IM_FMT_RGBA, G_IM_SIZ_32b, source);
+    uint32_t width = dims.width;
+    uint32_t height = dims.height;
 
     if (full_image_line_size_bytes == size_bytes) {
-        full_image_line_size_bytes = width * 4;
+        full_image_line_size_bytes = widthBytes;
     }
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
@@ -528,20 +548,13 @@ void Interpreter::ImportTextureIA4(int tile, bool importReplacement, const Resol
 
     uint32_t widthBytes = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
                                                source.fallback_line_size_bytes);
-    uint32_t width = widthBytes * 2;
-    uint32_t height = widthBytes > 0 ? sizeBytes / widthBytes : 0;
-
     if (fullImageLineSizeBytes == sizeBytes) {
         fullImageLineSizeBytes = widthBytes;
     }
-    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
-        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
-        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
-    width = trimmed.width;
-    height = trimmed.height;
+    const N64TmemImportDimensions dims =
+        PlanImportDimensionsForTile(mRdp, tile, G_IM_FMT_IA, G_IM_SIZ_4b, source);
+    uint32_t width = dims.width;
+    uint32_t height = dims.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -584,21 +597,15 @@ void Interpreter::ImportTextureIA8(int tile, bool importReplacement, const Resol
     LUS_RENDER_DIAG_INTERP_TRACE("import_ia8_enter tile=%d size=%u line=%u full=%u addr=%p",
                              tile, sizeBytes, lineSizeBytes, fullImageLineSizeBytes, (const void*)addr);
 
-    uint32_t width = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
-                                          source.fallback_line_size_bytes);
-    uint32_t height = width > 0 ? sizeBytes / width : 0;
-
+    uint32_t widthBytes = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
+                                               source.fallback_line_size_bytes);
     if (fullImageLineSizeBytes == sizeBytes) {
-        fullImageLineSizeBytes = width;
+        fullImageLineSizeBytes = widthBytes;
     }
-    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
-        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
-        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
-    width = trimmed.width;
-    height = trimmed.height;
+    const N64TmemImportDimensions dims =
+        PlanImportDimensionsForTile(mRdp, tile, G_IM_FMT_IA, G_IM_SIZ_8b, source);
+    uint32_t width = dims.width;
+    uint32_t height = dims.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -642,21 +649,14 @@ void Interpreter::ImportTextureIA16(int tile, bool importReplacement, const Reso
 
     uint32_t widthBytes = GetEffectiveLineSize(line_size_bytes, full_image_line_size_bytes, size_bytes,
                                                source.fallback_line_size_bytes);
-    uint32_t width = widthBytes / 2;
-    uint32_t height = widthBytes > 0 ? size_bytes / widthBytes : 0;
-
     // A single line of pixels should not equal the entire image (height == 1 non-withstanding)
     if (full_image_line_size_bytes == size_bytes) {
-        full_image_line_size_bytes = width * 2;
+        full_image_line_size_bytes = widthBytes;
     }
-    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
-        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
-        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
-    width = trimmed.width;
-    height = trimmed.height;
+    const N64TmemImportDimensions dims =
+        PlanImportDimensionsForTile(mRdp, tile, G_IM_FMT_IA, G_IM_SIZ_16b, source);
+    uint32_t width = dims.width;
+    uint32_t height = dims.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -705,21 +705,14 @@ void Interpreter::ImportTextureI4(int tile, bool importReplacement, const Resolv
 
     uint32_t widthBytes = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
                                                source.fallback_line_size_bytes);
-    uint32_t width = widthBytes * 2;
-    uint32_t height = widthBytes > 0 ? sizeBytes / widthBytes : 0;
-
     // A single line of pixels should not equal the entire image (height == 1 non-withstanding)
     if (fullImageLineSizeBytes == sizeBytes) {
-        fullImageLineSizeBytes = width / 2;
+        fullImageLineSizeBytes = widthBytes;
     }
-    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
-        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
-        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
-    width = trimmed.width;
-    height = trimmed.height;
+    const N64TmemImportDimensions dims =
+        PlanImportDimensionsForTile(mRdp, tile, G_IM_FMT_I, G_IM_SIZ_4b, source);
+    uint32_t width = dims.width;
+    uint32_t height = dims.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -768,21 +761,15 @@ void Interpreter::ImportTextureI8(int tile, bool importReplacement, const Resolv
     LUS_RENDER_DIAG_INTERP_TRACE("import_i8_enter tile=%d size=%u line=%u full=%u addr=%p",
                              tile, sizeBytes, lineSizeBytes, fullImageLineSizeBytes, (const void*)addr);
 
-    uint32_t width = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
-                                          source.fallback_line_size_bytes);
-    uint32_t height = width > 0 ? sizeBytes / width : 0;
-
+    uint32_t widthBytes = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
+                                               source.fallback_line_size_bytes);
     if (fullImageLineSizeBytes == sizeBytes) {
-        fullImageLineSizeBytes = width;
+        fullImageLineSizeBytes = widthBytes;
     }
-    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
-        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
-        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
-    width = trimmed.width;
-    height = trimmed.height;
+    const N64TmemImportDimensions dims =
+        PlanImportDimensionsForTile(mRdp, tile, G_IM_FMT_I, G_IM_SIZ_8b, source);
+    uint32_t width = dims.width;
+    uint32_t height = dims.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -840,20 +827,10 @@ void Interpreter::ImportTextureCi4(int tile, bool importReplacement, const Resol
     }
 
     // CI4: 2 pixels per byte
-    uint32_t width = resultLineSizeBytes * 2;
-    uint32_t height = resultLineSizeBytes > 0 ? sizeBytes / resultLineSizeBytes : 0;
-
-    // Clamp to the rendered region only when the loaded buffer is ~1.33x of it (mipmap
-    // pyramid signature). Window-scrolling tiles have loaded ≈ rendered or loaded >> rendered;
-    // skip both. CLAMP wrap mode always opts in.
-    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
-        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
-        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
-    width = trimmed.width;
-    height = trimmed.height;
+    const N64TmemImportDimensions dims =
+        PlanImportDimensionsForTile(mRdp, tile, G_IM_FMT_CI, G_IM_SIZ_4b, source);
+    uint32_t width = dims.width;
+    uint32_t height = dims.height;
 
     if (fullImageLineSizeBytes == sizeBytes) {
         fullImageLineSizeBytes = resultLineSizeBytes;
@@ -916,6 +893,19 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement, const Resol
     if (static_cast<uint64_t>(sizeBytes) > static_cast<uint64_t>(maxTextureSizeCi8) * maxTextureSizeCi8 * 4ull) {
         return;
     }
+    const N64TmemImportDimensions dims =
+        PlanImportDimensionsForTile(mRdp, tile, G_IM_FMT_CI, G_IM_SIZ_8b, source);
+    uint32_t width = dims.width;
+    uint32_t height = dims.height;
+    if (!n64_texture_upload_dimensions_valid(width, height, maxTextureSizeCi8)) {
+        return;
+    }
+    uint32_t baseLineSizeBytes = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
+                                                      source.fallback_line_size_bytes);
+    uint32_t resultLineSizeBytes = baseLineSizeBytes;
+    if (metadata->h_byte_scale != 1) {
+        resultLineSizeBytes *= metadata->h_byte_scale;
+    }
     for (uint32_t i = 0, j = 0; i < sizeBytes; j += fullImageLineSizeBytes - lineSizeBytes) {
         for (uint32_t k = 0; k < lineSizeBytes; i++, k++, j++) {
             uint8_t idx = addr[j];
@@ -931,31 +921,14 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement, const Resol
             mTexUploadBuffer[4 * i + 3] = a ? 255 : 0;
         }
     }
-
-    uint32_t baseLineSizeBytes = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
-                                                      source.fallback_line_size_bytes);
-    uint32_t resultLineSizeBytes = baseLineSizeBytes;
-    if (metadata->h_byte_scale != 1) {
-        resultLineSizeBytes *= metadata->h_byte_scale;
-    }
-
-    uint32_t width = resultLineSizeBytes;
-    uint32_t height = resultLineSizeBytes > 0 ? sizeBytes / resultLineSizeBytes : 0;
-
-    // Clamp to the rendered region only when the loaded buffer is ~1.33x of it (mipmap
-    // pyramid signature). Window-scrolling tiles have loaded ≈ rendered or loaded >> rendered;
-    // skip both. CLAMP wrap mode always opts in.
-    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
-        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
-        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
-        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
-    width = trimmed.width;
-    height = trimmed.height;
-
-    if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
-        return;
+    // Width trims must compact the decoded rows from the untrimmed line stride
+    // so the upload covers the same top-left crop as the UV sizing.
+    if (resultLineSizeBytes > 0 && width < resultLineSizeBytes) {
+        for (uint32_t y = 1; y < height; y++) {
+            memmove(mTexUploadBuffer + static_cast<size_t>(y) * width * 4u,
+                    mTexUploadBuffer + static_cast<size_t>(y) * resultLineSizeBytes * 4u,
+                    static_cast<size_t>(width) * 4u);
+        }
     }
     mRapi->UploadTexture(mTexUploadBuffer, width, height);
 }
@@ -1151,11 +1124,18 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
 
     // Use palette_dram_addr (the original DRAM source) instead of palettes[]
     // (which always points to the staging buffer) so the same texture drawn
-    // with different palettes gets distinct cache entries.
+    // with different palettes gets distinct cache entries. Raw/image loaders
+    // keep their legacy metadata-driven dimensions; all standard importers use
+    // the trimmed import planner dimensions in the key.
+    N64TmemImportDimensions importDims{};
+    if ((texFlags & (TEX_FLAG_LOAD_AS_IMG | TEX_FLAG_LOAD_AS_RAW)) == 0) {
+        importDims = PlanImportDimensionsForTile(mRdp, tile, fmt, siz, source);
+    }
     const TextureCacheKey key = MakeTextureCacheKeyForLayout(
         origAddr, fmt, siz, paletteIndex, mRdp->palette_dram_addr[0],
         mRdp->palette_dram_addr[1], origSizeBytes, source.interior_level,
-        source.key.layout_width, source.key.layout_height, source.key.layout_row_bytes);
+        source.key.layout_width, source.key.layout_height, source.key.layout_row_bytes,
+        importDims.width, importDims.height);
 
     if (TextureCacheLookup(i, key)) {
         return;
