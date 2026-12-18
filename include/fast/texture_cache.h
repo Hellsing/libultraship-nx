@@ -81,6 +81,18 @@ inline TextureCacheKey MakeTextureCacheKey(const uint8_t* origAddr, uint8_t fmt,
     return key;
 }
 
+// Interior TMEM resolutions carry layout identity; exact-base, fallback and
+// HD-scaled (non-interior) views keep the legacy zero geometry key.
+inline TextureCacheKey MakeTextureCacheKeyForLayout(
+        const uint8_t* origAddr, uint8_t fmt, uint8_t siz, uint8_t paletteIndex,
+        const uint8_t* paletteDram0, const uint8_t* paletteDram1, uint32_t origSizeBytes,
+        bool interiorLevel, uint32_t layoutWidth, uint32_t layoutHeight, uint32_t layoutRowBytes) {
+    return MakeTextureCacheKey(origAddr, fmt, siz, paletteIndex, paletteDram0, paletteDram1,
+                               origSizeBytes, interiorLevel ? layoutWidth : 0u,
+                               interiorLevel ? layoutHeight : 0u,
+                               interiorLevel ? layoutRowBytes : 0u);
+}
+
 struct GfxTextureCache {
     TextureCacheMap map;
     std::list<TextureCacheMapIter> lru;

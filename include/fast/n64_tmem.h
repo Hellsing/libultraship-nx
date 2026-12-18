@@ -153,12 +153,23 @@ inline int n64_tmem_find_latest_for_legacy_slot(const N64TmemRegionTable& table,
 }
 
 inline uint32_t n64_get_tile_size_from_coordinates(float low, float high) {
-    // An unset tile (high <= low) defines no region; return 0 so callers skip the tile-region clamp
-    // instead of collapsing the texture to the phantom 1-texel size the +4 formula would yield.
-    if (high <= low) {
+    // Clamp-region sizing: an equal or reversed range contributes no clamp
+    // region, so return 0 instead of the phantom 1-texel result of the +4
+    // formula. Zero-mask explicit tile extents handle equality separately in
+    // n64_tmem_level_axis_extent. Reject non-finite/out-of-range 10.2 spans
+    // before lround so interpolated tile state cannot trigger UB.
+    if (!std::isfinite(low) || !std::isfinite(high) || !(high > low)) {
         return 0;
     }
-    return static_cast<uint32_t>(std::lround((high - low + 4.0f) / 4.0f));
+    const float span = high - low;
+    if (!(span > 0.0f) || span > 4095.0f) {
+        return 0;
+    }
+    const long rounded = std::lround((span + 4.0f) / 4.0f);
+    if (rounded <= 0 || rounded > 4096) {
+        return 0;
+    }
+    return static_cast<uint32_t>(rounded);
 }
 
 // Axis extent for a render tile. A nonzero mask exponent wraps every 2^mask
@@ -167,6 +178,9 @@ inline uint32_t n64_get_tile_size_from_coordinates(float low, float high) {
 // so equal coordinates describe a 1-texel axis and a larger span describes the
 // clamped extent instead of collapsing to 1x1.
 inline bool n64_tmem_level_axis_extent(uint8_t mask, float low, float high, uint32_t* out) {
+    if (out == nullptr) {
+        return false;
+    }
     if (mask != 0) {
         if (mask > 15) {
             return false;
@@ -295,7 +309,8 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
         if (tile.masks == 0 && tile.line_size_bytes > 0 &&
             tile.line_size_bytes < layout.row_bytes) {
             // A zero-mask interior tile's row stride comes from its explicit
-            // geometry; a smaller TMEM line means rows overlap.
+            // geometry; a smaller TMEM line means rows overlap. Explicit-mask
+            // layouts keep the pre-existing mask-period convention.
             return result;
         }
         const uint32_t remaining = region.span_bytes > offset ? region.span_bytes - offset : 0u;
@@ -309,9 +324,6 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
             return result;
         }
         const uint32_t level_bytes = layout.row_bytes * rows;
-        if (level_bytes == 0) {
-            return result;
-        }
         result.found = true;
         result.region_index = covering;
         result.resolution = 0;
