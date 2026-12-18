@@ -17,6 +17,12 @@ struct TextureCacheKey {
     uint8_t fmt, siz;
     uint8_t palette_index;
     uint32_t size_bytes;
+    // Interior TMEM tile layouts can share an address, format and total byte
+    // size while importing different dimensions or row stride. Non-interior
+    // keys keep these zero.
+    uint32_t layout_width = 0;
+    uint32_t layout_height = 0;
+    uint32_t layout_row_bytes = 0;
 
     bool operator==(const TextureCacheKey&) const noexcept = default;
 
@@ -45,10 +51,14 @@ struct TextureCacheMapIter {
 
 // Build the cache key exactly as Interpreter::ImportTexture does. CI keys use
 // the original DRAM palette source addresses so the same texture drawn with a
-// different palette gets a separate entry.
+// different palette gets a separate entry. Interior TMEM textures also carry
+// their resolved layout dimensions/stride; the defaulted zero geometry keeps
+// existing non-interior callers and keys unchanged.
 inline TextureCacheKey MakeTextureCacheKey(const uint8_t* origAddr, uint8_t fmt, uint8_t siz,
                                            uint8_t paletteIndex, const uint8_t* paletteDram0,
-                                           const uint8_t* paletteDram1, uint32_t origSizeBytes) {
+                                           const uint8_t* paletteDram1, uint32_t origSizeBytes,
+                                           uint32_t layoutWidth = 0, uint32_t layoutHeight = 0,
+                                           uint32_t layoutRowBytes = 0) {
     TextureCacheKey key{};
     key.texture_addr = origAddr;
     if (fmt == 2) { // G_IM_FMT_CI
@@ -65,6 +75,9 @@ inline TextureCacheKey MakeTextureCacheKey(const uint8_t* origAddr, uint8_t fmt,
     key.siz = siz;
     key.palette_index = paletteIndex;
     key.size_bytes = origSizeBytes;
+    key.layout_width = layoutWidth;
+    key.layout_height = layoutHeight;
+    key.layout_row_bytes = layoutRowBytes;
     return key;
 }
 

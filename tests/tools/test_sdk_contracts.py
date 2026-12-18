@@ -141,8 +141,8 @@ class SdkContractTests(unittest.TestCase):
                        "uint32_t layout_row_bytes"):
             self.assertIn(needle, cache)
         interp = read("src/fast/interpreter.cpp")
-        start = interp.index("const TextureCacheKey key =")
-        call = interp[start:start + 600]
+        call_pos = interp.index("MakeTextureCacheKey(origAddr")
+        call = interp[max(0, call_pos - 400):call_pos + 400]
         for needle in ("source.key.layout_width", "source.key.layout_height",
                        "source.key.layout_row_bytes"):
             self.assertIn(needle, call)

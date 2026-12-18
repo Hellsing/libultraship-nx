@@ -1157,9 +1157,13 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
     // Use palette_dram_addr (the original DRAM source) instead of palettes[]
     // (which always points to the staging buffer) so the same texture drawn
     // with different palettes gets distinct cache entries.
+    const uint32_t layoutWidth = source.interior_level ? source.key.layout_width : 0u;
+    const uint32_t layoutHeight = source.interior_level ? source.key.layout_height : 0u;
+    const uint32_t layoutRowBytes = source.interior_level ? source.key.layout_row_bytes : 0u;
     const TextureCacheKey key =
         MakeTextureCacheKey(origAddr, fmt, siz, paletteIndex, mRdp->palette_dram_addr[0],
-                            mRdp->palette_dram_addr[1], origSizeBytes);
+                            mRdp->palette_dram_addr[1], origSizeBytes, layoutWidth, layoutHeight,
+                            layoutRowBytes);
 
     if (TextureCacheLookup(i, key)) {
         return;
