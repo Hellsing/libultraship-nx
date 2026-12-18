@@ -276,14 +276,8 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
         const uint32_t tile_bytes = static_cast<uint32_t>(tile.tmem) * 8u;
         const uint32_t offset = tile_bytes >= base_bytes ? tile_bytes - base_bytes : 0u;
         N64TmemLevelLayout layout{};
-        bool have_layout = n64_tmem_level_layout(tile.fmt, tile.siz, tile.masks, tile.maskt,
-                                                 &layout, tile.uls, tile.ult, tile.lrs, tile.lrt);
-        if (have_layout && tile.masks == 0 && tile.line_size_bytes > 0 &&
-            tile.line_size_bytes < layout.row_bytes) {
-            // A zero-mask tile's row stride comes from its explicit geometry; a
-            // smaller TMEM line means rows overlap and cannot describe a view.
-            have_layout = false;
-        }
+        const bool have_layout = n64_tmem_level_layout(tile.fmt, tile.siz, tile.masks, tile.maskt,
+                                                       &layout, tile.uls, tile.ult, tile.lrs, tile.lrt);
         if (offset == 0) {
             result.found = true;
             result.region_index = covering;
@@ -296,6 +290,12 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
         if (!have_layout) {
             // An interior TMEM level of an unsupported format or invalid geometry
             // cannot be mapped safely.
+            return result;
+        }
+        if (tile.masks == 0 && tile.line_size_bytes > 0 &&
+            tile.line_size_bytes < layout.row_bytes) {
+            // A zero-mask interior tile's row stride comes from its explicit
+            // geometry; a smaller TMEM line means rows overlap.
             return result;
         }
         const uint32_t remaining = region.span_bytes > offset ? region.span_bytes - offset : 0u;
