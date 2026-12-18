@@ -1197,9 +1197,35 @@ void TestTaskStartStateAndViewportDepth() {
                   "[0,1] backend clip Z reproduces N64 window depth");
         }
     }
-    // Zero w must not produce NaN/inf.
+    // Zero w must not produce NaN/inf on either backend.
     const float z_zero_w = Fast::n64_viewport_clip_z(1.0f, 0.0f, 511, 511, false);
     Check(std::isfinite(z_zero_w), "zero w clip Z conversion stays finite");
+    const float z_zero_w_01 = Fast::n64_viewport_clip_z(1.0f, 0.0f, 511, 511, true);
+    Check(std::isfinite(z_zero_w_01), "zero w [0,1] clip Z conversion stays finite");
+
+    // Tiny nonzero w must not overflow through an intermediate division.
+    const float z_tiny_w_gl =
+        Fast::n64_viewport_clip_z(1.0f, 1.0e-40f, 511, 511, false);
+    const float z_tiny_w_01 =
+        Fast::n64_viewport_clip_z(1.0f, 1.0e-40f, 511, 511, true);
+    Check(std::isfinite(z_tiny_w_gl) && std::isfinite(z_tiny_w_01),
+          "tiny nonzero w clip Z conversion stays finite");
+
+    // Negative w keeps the same N64 window-depth relationship.
+    for (float ndc : { -1.0f, 0.0f, 0.5f }) {
+        for (float w : { -0.25f, -1.0f, -8.0f }) {
+            const float clip_z = ndc * w;
+            const float expected = Fast::n64_viewport_window_z(ndc, 511, 511);
+            const float z_gl =
+                Fast::n64_viewport_clip_z(clip_z, w, 511, 511, false);
+            const float z_01 =
+                Fast::n64_viewport_clip_z(clip_z, w, 511, 511, true);
+            Check(Approx((z_gl / w + 1.0f) * 0.5f, expected),
+                  "negative w [-1,1] clip Z reproduces N64 window depth");
+            Check(Approx(z_01 / w, expected),
+                  "negative w [0,1] clip Z reproduces N64 window depth");
+        }
+    }
 
     // Non-default viewport Z parameters are honored.
     Check(Approx(Fast::n64_viewport_window_z(0.0f, 256, 512), 0.5f),
