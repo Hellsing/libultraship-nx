@@ -134,7 +134,9 @@ class SdkContractTests(unittest.TestCase):
         tmem = read("include/fast/n64_tmem.h")
         for needle in ("n64_tmem_level_axis_extent", "n64_tmem_level_layout",
                        "tile.uls, tile.ult, tile.lrs, tile.lrt",
-                       "result.layout.height = rows"):
+                       "result.layout.height = rows",
+                       "n64_tmem_format_bits",
+                       "layout.row_bytes = tile.line_size_bytes"):
             self.assertIn(needle, tmem)
         cache = read("include/fast/texture_cache.h")
         for needle in ("uint32_t layout_width", "uint32_t layout_height",
@@ -153,6 +155,24 @@ class SdkContractTests(unittest.TestCase):
             "source.interior_level, source.key.layout_width, "
             "source.key.layout_height, source.key.layout_row_bytes)",
             block)
+
+    def test_tmem_import_trim_parity_contract(self):
+        tmem = read("include/fast/n64_tmem.h")
+        for needle in ("N64TmemImportDimensions", "n64_tmem_trim_import_dimensions"):
+            self.assertTrue(needle in tmem, f"missing in n64_tmem.h: {needle}")
+        plan_start = tmem.index("inline N64Rgba16ImportPlan n64_plan_rgba16_import(")
+        plan_end = tmem.index("\n}\n", plan_start)
+        self.assertTrue("n64_tmem_trim_import_dimensions(" in tmem[plan_start:plan_end],
+                        "RGBA16 import plan does not use shared trim helper")
+        interp = read("src/fast/interpreter.cpp")
+        for fn in ("ImportTextureRgba32", "ImportTextureIA4", "ImportTextureIA8",
+                   "ImportTextureIA16", "ImportTextureI4", "ImportTextureI8",
+                   "ImportTextureCi4", "ImportTextureCi8"):
+            start = interp.index(f"void Interpreter::{fn}(")
+            end = interp.index("\n}\n", start)
+            body = interp[start:end]
+            self.assertTrue("n64_tmem_trim_import_dimensions(" in body,
+                            f"{fn} does not use shared import trim helper")
 
     def test_templates_use_captured_alpha_for_dynamic_threshold(self):
         expected = {

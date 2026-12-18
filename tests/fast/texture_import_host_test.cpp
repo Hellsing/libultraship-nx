@@ -9,7 +9,10 @@
 //   * one synthetic 32x192 I8 source image whose 16-bit LoadBlock loads
 //     2048 texels (4096 bytes) at TMEM word 0 from source byte 0x400; an I8
 //     render tile at TMEM word 0x100 resolves the 2048-byte interior view
-//     (32x64 at row stride 32), with zero-mask and explicit-mask variants.
+//     (32x64 at row stride 32), with zero-mask and explicit-mask variants,
+//   * one synthetic 4096-byte I4 source loaded as two 2048-byte regions at
+//     TMEM 0 and 0x100; a 16x256 tile 0 and stale 32x32 tile 1 (Line=1 word)
+//     at TMEM 0xC0..0xF0 resolve per-row line strides of 16 texels.
 //
 // The fixture is designed to catch:
 //   * two-slot (tmem != 0) collapse where the 0x1C0 load shadows the mip chain,
@@ -1428,6 +1431,12 @@ void TestZeroMaskInteriorLineStrideParticleTiles() {
         CheckEq(res.layout.row_bytes, 8u, "particle tile 1 line-derived row stride");
         CheckEq(res.layout.height, tile1_height[i], "particle tile 1 height clamp");
         CheckEq(res.layout.level_bytes, tile1_height[i] * 8u, "particle tile 1 level bytes");
+        const N64TmemSourceKey key = n64_tmem_make_source_key(res, fixture.table);
+        Check(key.interior_level, "particle tile 1 source key marks interior");
+        CheckEq(key.layout_width, 16u, "particle tile 1 source key width");
+        CheckEq(key.layout_height, tile1_height[i], "particle tile 1 source key height");
+        CheckEq(key.layout_row_bytes, 8u, "particle tile 1 source key row stride");
+        CheckEq(key.layout_level_bytes, tile1_height[i] * 8u, "particle tile 1 source key level bytes");
         const View view = BuildView(fixture, tile1, res, source.data());
         const bool addr_ok = PointerInRange(view.addr, source.data(), source.size());
         Check(addr_ok && view.addr == source.data() + offset, "particle tile 1 view address");
@@ -1474,6 +1483,116 @@ void TestZeroMaskInteriorLineStrideParticleTiles() {
         }
     }
     (void)load2;
+}
+
+void TestZeroMaskInteriorLineStrideFormatsAndGuards() {
+    // Non-4b formats derive their texel width from the same line capacity.
+    {
+        Fixture fixture{};
+        fixture.RecordLoad(0x0000, 4096, 0, Payload{ 4096, 4096, 4096, 0 });
+        const N64TmemTileConfig rgba16 =
+            MakeTile(0x0100, G_IM_FMT_RGBA, G_IM_SIZ_16b, 0, 0, 1, 16, 8);
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, rgba16);
+        Check(res.found && res.interior_level, "RGBA16 line-stride fallback resolves");
+        CheckEq(res.layout.width, 4u, "RGBA16 line-stride width from 8-byte line");
+        CheckEq(res.layout.row_bytes, 8u, "RGBA16 line-stride row bytes");
+        CheckEq(res.layout.height, 8u, "RGBA16 line-stride keeps explicit height");
+        CheckEq(res.layout.level_bytes, 64u, "RGBA16 line-stride level bytes");
+
+        const N64TmemTileConfig rgba32 =
+            MakeTile(0x0100, G_IM_FMT_RGBA, G_IM_SIZ_32b, 0, 0, 1, 8, 4);
+        const N64TmemResolution res32 = n64_tmem_resolve_tile(fixture.table, rgba32);
+        Check(res32.found && res32.interior_level, "RGBA32 line-stride fallback resolves");
+        CheckEq(res32.layout.width, 2u, "RGBA32 line-stride width from 8-byte line");
+        CheckEq(res32.layout.row_bytes, 8u, "RGBA32 line-stride row bytes");
+        CheckEq(res32.layout.height, 4u, "RGBA32 line-stride keeps explicit height");
+        CheckEq(res32.layout.level_bytes, 32u, "RGBA32 line-stride level bytes");
+    }
+
+    // A line that cannot hold a whole texel on the fallback path fails closed.
+    {
+        Fixture fixture{};
+        fixture.RecordLoad(0x0000, 4096, 0, Payload{ 4096, 4096, 4096, 0 });
+        N64TmemTileConfig badLine =
+            MakeTile(0x0100, G_IM_FMT_RGBA, G_IM_SIZ_16b, 0, 0, 1, 16, 8);
+        badLine.line_size_bytes = 1; // 8 bits is not a whole RGBA16 texel
+        const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, badLine);
+        Check(!res.found && !res.interior_level, "non-texel-aligned line fallback fails closed");
+
+        N64TmemTileConfig tooSmall =
+            MakeTile(0x0100, G_IM_FMT_RGBA, G_IM_SIZ_32b, 0, 0, 1, 8, 4);
+        tooSmall.line_size_bytes = 1; // 8 bits < one RGBA32 texel
+        const N64TmemResolution res32 = n64_tmem_resolve_tile(fixture.table, tooSmall);
+        Check(!res32.found && !res32.interior_level, "sub-texel line fallback fails closed");
+    }
+}
+
+void TestImportTrimDimensionsParity() {
+    const std::vector<uint8_t> source = MakeSyntheticParticleSource();
+    Fixture fixture{};
+    fixture.RecordLoad(0x0000, kParticleLoadBytes, 0,
+                       Payload{ kParticleLoadBytes, kParticleLoadBytes, kParticleLoadBytes, 0 });
+    fixture.RecordLoad(0x0100, kParticleLoadBytes, 0,
+                       Payload{ kParticleLoadBytes, kParticleLoadBytes, kParticleLoadBytes,
+                                kParticleLoadBytes });
+    // Exact-base I4 tile at TMEM 0x100 with stale 32x32 TileSize and line 1:
+    // ImportTextureI4 starts from the 16x256 payload view; the clamp trim
+    // must crop it to the 16x32 size used for UV normalization by tri sizing.
+    const N64TmemTileConfig exact =
+        MakeTile(0x0100, G_IM_FMT_I, G_IM_SIZ_4b, 0, 0, 1, 32, 32);
+    const N64TmemResolution res = n64_tmem_resolve_tile(fixture.table, exact);
+    Check(res.found && !res.interior_level, "trim parity exact-base I4 tile resolves");
+    const View view = BuildView(fixture, exact, res, source.data());
+    const RefI4Plan imported = PlanI4FromViewReference(view);
+    CheckEq(imported.width, 16u, "trim parity imported I4 width before clamp trim");
+    CheckEq(imported.height, 256u, "trim parity imported I4 height before clamp trim");
+    CheckEq(imported.stride_bytes, 8u, "trim parity imported I4 stride");
+    const uint32_t tile_w = n64_get_tile_size_from_coordinates(exact.uls, exact.lrs);
+    const uint32_t tile_h = n64_get_tile_size_from_coordinates(exact.ult, exact.lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        imported.width, imported.height, tile_w, tile_h, exact.masks, exact.maskt,
+        G_TX_CLAMP, G_TX_CLAMP, 1.0f, 1.0f);
+    CheckEq(trimmed.width, 16u, "trim parity I4 trim width");
+    CheckEq(trimmed.height, 32u, "trim parity I4 trim height");
+    const N64TmemTriTextureSizes sizes =
+        ComputeTriSizesFromView(view, exact, G_TX_CLAMP, G_TX_CLAMP);
+    CheckEq(sizes.width, trimmed.width, "trim parity I4 tri width equals imported trim width");
+    CheckEq(sizes.height, trimmed.height, "trim parity I4 tri height equals imported trim height");
+    // Sampling t=15 with normalized V (15/32) of the trimmed 16x32 upload
+    // reaches source row 15, not row 120 of the untrimmed 16x256 payload.
+    bool sampled_ok = view.addr != nullptr && trimmed.width == 16u && trimmed.height == 32u;
+    for (uint32_t y = 0; y < 16u && sampled_ok; ++y) {
+        for (uint32_t x = 0; x < 16u; ++x) {
+            const uint32_t clr_idx = y * (imported.stride_bytes * 2u) + x;
+            const uint8_t byte = view.addr[clr_idx / 2u];
+            const uint8_t value =
+                static_cast<uint8_t>((byte >> (4u - (clr_idx % 2u) * 4u)) & 0xF);
+            if (value != ExpectedParticleNibble(source, kParticleLoadBytes, x, y)) {
+                sampled_ok = false;
+                break;
+            }
+        }
+    }
+    Check(sampled_ok, "trim parity trimmed I4 samples rows 0..15 of payload");
+
+    // Shared trim helper covers mask-period, CLAMP axis, and pyramid-like
+    // paths consistently for importers and tri sizing.
+    const N64TmemImportDimensions masked = n64_tmem_trim_import_dimensions(
+        64, 64, 32, 32, 5, 5, G_TX_CLAMP, G_TX_CLAMP, 1.0f, 1.0f);
+    CheckEq(masked.width, 32u, "trim helper mask period trims width");
+    CheckEq(masked.height, 32u, "trim helper mask period trims height");
+    const N64TmemImportDimensions clampS = n64_tmem_trim_import_dimensions(
+        64, 16, 32, 16, 0, 0, G_TX_CLAMP, 0, 1.0f, 1.0f);
+    CheckEq(clampS.width, 32u, "trim helper CLAMP S trims width");
+    CheckEq(clampS.height, 16u, "trim helper non-CLAMP T preserves height");
+    const N64TmemImportDimensions unclamped = n64_tmem_trim_import_dimensions(
+        16, 256, 32, 32, 0, 0, 0, 0, 1.0f, 1.0f);
+    CheckEq(unclamped.width, 16u, "trim helper unclamped preserves small width");
+    CheckEq(unclamped.height, 256u, "trim helper unclamped preserves tall height");
+    const N64TmemImportDimensions pyramid = n64_tmem_trim_import_dimensions(
+        36, 36, 32, 32, 0, 0, 0, 0, 1.0f, 1.0f);
+    CheckEq(pyramid.width, 32u, "trim helper pyramid-like trims width");
+    CheckEq(pyramid.height, 32u, "trim helper pyramid-like trims height");
 }
 
 void TestZeroMaskHDAndAddressEdgeCases() {
@@ -1765,6 +1884,8 @@ int main() {
     TestZeroMaskLegitimateOneByOnePreserved();
     TestZeroMaskPartialInsufficientUnsupported();
     TestZeroMaskInteriorLineStrideParticleTiles();
+    TestZeroMaskInteriorLineStrideFormatsAndGuards();
+    TestImportTrimDimensionsParity();
     TestZeroMaskHDAndAddressEdgeCases();
     TestZeroMaskOverlapNullAndSourceKey();
     TestZeroMaskTextureCacheKeyGeometry();
