@@ -1124,12 +1124,23 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
 
     // Use palette_dram_addr (the original DRAM source) instead of palettes[]
     // (which always points to the staging buffer) so the same texture drawn
-    // with different palettes gets distinct cache entries. Raw/image loaders
-    // keep their legacy metadata-driven dimensions; all standard importers use
-    // the trimmed import planner dimensions in the key.
+    // with different palettes gets distinct cache entries. Raw image and
+    // non-palette raw loaders keep their legacy metadata-driven dimensions;
+    // all standard importers and raw palette textures (which ImportTextureRaw
+    // routes to Ci4/Ci8) use the trimmed import planner dimensions in the key.
+    const bool raw_palette =
+        metadata != nullptr &&
+        (metadata->type == Fast::TextureType::Palette4bpp ||
+         metadata->type == Fast::TextureType::Palette8bpp);
     N64TmemImportDimensions importDims{};
-    if ((texFlags & (TEX_FLAG_LOAD_AS_IMG | TEX_FLAG_LOAD_AS_RAW)) == 0) {
-        importDims = PlanImportDimensionsForTile(mRdp, tile, fmt, siz, source);
+    if ((texFlags & TEX_FLAG_LOAD_AS_IMG) == 0 &&
+        ((texFlags & TEX_FLAG_LOAD_AS_RAW) == 0 || raw_palette)) {
+        const uint8_t planFmt = raw_palette ? G_IM_FMT_CI : fmt;
+        const uint8_t planSiz =
+            raw_palette
+                ? (metadata->type == Fast::TextureType::Palette4bpp ? G_IM_SIZ_4b : G_IM_SIZ_8b)
+                : siz;
+        importDims = PlanImportDimensionsForTile(mRdp, tile, planFmt, planSiz, source);
     }
     const TextureCacheKey key = MakeTextureCacheKeyForLayout(
         origAddr, fmt, siz, paletteIndex, mRdp->palette_dram_addr[0],
