@@ -1145,7 +1145,7 @@ void TestTaskStartStateAndViewportDepth() {
               !defaults.alpha_threshold && !defaults.invisible && !defaults.grayscale,
           "task-start state has pixel depth, no alpha compare and no derived effects");
 
-    // Stale prim-depth source from a previous title/sprite task is cleared;
+    // Stale prim-depth source from a previous sprite task is cleared;
     // the following G_RM_ZB_OPA_SURF draw uses vertex depth again.
     const uint32_t stale_prim_l = (G_RM_AA_ZB_OPA_SURF | G_RM_AA_ZB_OPA_SURF2) | G_AC_THRESHOLD;
     const Fast::N64RdpRenderState stale =
@@ -1207,13 +1207,13 @@ void TestTaskStartStateAndViewportDepth() {
     Check(Approx(Fast::n64_viewport_window_z(1.0f, 256, 512), 0.75f),
           "non-default viewport Z scale maps ndc 1 to 0.75");
 
-    // Title prim depth 0xFDE8 (32232/32768): the N64 viewport mapping shifts
-    // the ship crossing relative to the pre-fix direct clip-z/w mapping.
-    const float prim_title = Fast::n64_prim_depth_to_clip(0xFDE8);
-    const float crossing_ndc = (prim_title * 1024.0f - 511.0f) / 511.0f;
-    Check(Fast::n64_viewport_window_z(crossing_ndc - 0.001f, 511, 511) < prim_title &&
-              Fast::n64_viewport_window_z(crossing_ndc + 0.001f, 511, 511) > prim_title,
-          "title prim-depth crossing occurs at the N64 viewport-mapped NDC");
+    // Sample prim depth 0xFDE8 (32232/32768): the N64 viewport mapping shifts
+    // the depth crossing relative to the pre-fix direct clip-z/w mapping.
+    const float prim_sample = Fast::n64_prim_depth_to_clip(0xFDE8);
+    const float crossing_ndc = (prim_sample * 1024.0f - 511.0f) / 511.0f;
+    Check(Fast::n64_viewport_window_z(crossing_ndc - 0.001f, 511, 511) < prim_sample &&
+              Fast::n64_viewport_window_z(crossing_ndc + 0.001f, 511, 511) > prim_sample,
+          "sample prim-depth crossing occurs at the N64 viewport-mapped NDC");
 }
 
 } // namespace

@@ -31,7 +31,12 @@ python tests/run_texture_cache_host_test.py
   shader templates (captured cycle-0 alpha compare, random-threshold dither,
   OpenGL per-draw uniforms), diagnostics default-off and inert OFF API, PUBLIC
   option propagation, zero-mask TMEM geometry and interior-layout texture-cache
-  key wiring, and no game-specific identifiers in the SDK.
+  key wiring, and no game-specific identifiers in the SDK. Task-start RDP
+  defaults (`G_ZS_PIXEL`, alpha-compare/render-mode reset after `SpReset`),
+  viewport Z scale/translate defaults and capture, and the non-rect-only N64
+  window-Z conversion (screen-space/TEXRECT rectangles keep legacy near depth)
+  are pinned at the source level here and numerically checked by
+  `run_render_semantics_host_test.py`.
 * `tests/run_render_diagnostics_test.py` - builds the diagnostics unit test
   twice under strict ASan+UBSan (`-fno-sanitize-recover=undefined`): with
   `LUS_ENABLE_RENDER_DIAGNOSTICS=1` (stage/trace
@@ -83,8 +88,11 @@ python tests/run_texture_cache_host_test.py
   (`-fno-sanitize-recover=undefined`) and processes the real SDK shader
   templates with the real Prism processor and the real
   `GenerateColorCombiner`/`gfx_cc_get_features` implementation. It checks
-  prim-depth normalization, alpha compare/dither/coverage state derivation,
-  first-cycle alpha preservation for two-cycle alpha compare, captured
+  prim-depth normalization, task-start RDP default state (`other_mode_l/h`
+  reset) and N64 viewport window-Z / clip-Z conversion (including a sample
+  prim-depth crossing and zero-`w` finiteness), alpha compare/dither/coverage
+  state derivation, first-cycle alpha preservation for two-cycle alpha compare,
+  captured
   wrapped/clamped cycle-0 alpha and final-cycle output preservation in all four
   templates, random-threshold dither rejection, OpenGL frame/noise uniform
   refresh contract, and template feature selection. Combiner regressions cover

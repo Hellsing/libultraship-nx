@@ -27,6 +27,8 @@ class SdkContractTests(unittest.TestCase):
         self.assertNotIn("32767.0f", helper)
 
     def test_task_start_default_rdp_state_and_viewport_depth_contract(self):
+        # Value and numerical behavior checks for these helpers live in
+        # tests/fast/render_semantics_host_test.cpp::TestTaskStartStateAndViewportDepth.
         helper = read("include/fast/n64_rdp.h")
         for needle in ("N64_RDP_TASK_DEFAULT_OTHER_MODE_L",
                        "N64_RDP_TASK_DEFAULT_OTHER_MODE_H",
@@ -35,18 +37,40 @@ class SdkContractTests(unittest.TestCase):
                        "N64_RDP_VIEWPORT_Z_DEFAULT_TRANS",
                        "n64_viewport_window_z",
                        "n64_viewport_clip_z"):
-            self.assertIn(needle, helper)
+            self.assertIn(needle, helper, f"missing in n64_rdp.h: {needle}")
+
         interp = read("src/fast/interpreter.cpp")
+        constructor = interp.index("Interpreter::Interpreter()")
+        constructor_end = interp.index("\n}\n", constructor)
+        constructor_body = interp[constructor:constructor_end]
+        self.assertIn("mRdp->viewport_z_scale = N64_RDP_VIEWPORT_Z_DEFAULT_SCALE;",
+                      constructor_body)
+        self.assertIn("mRdp->viewport_z_trans = N64_RDP_VIEWPORT_Z_DEFAULT_TRANS;",
+                      constructor_body)
         start = interp.index("void Interpreter::Run(")
         end = interp.index("mGetPixelDepthPending.clear();", start)
-        self.assertIn("n64_apply_task_start_defaults", interp[start:end])
+        run_prologue = interp[start:end]
+        self.assertIn("SpReset();", run_prologue)
+        self.assertIn("n64_apply_task_start_defaults(mRdp->other_mode_l, mRdp->other_mode_h);",
+                      run_prologue)
+        self.assertLess(run_prologue.index("SpReset();"),
+                        run_prologue.index("n64_apply_task_start_defaults"))
         viewport = interp.index("void Interpreter::CalcAndSetViewport(")
         viewport_end = interp.index("\n}\n", viewport)
-        self.assertIn("vscale[2]", interp[viewport:viewport_end])
-        self.assertIn("vtrans[2]", interp[viewport:viewport_end])
+        viewport_body = interp[viewport:viewport_end]
+        self.assertIn("mRdp->viewport_z_scale = viewport->vscale[2];", viewport_body)
+        self.assertIn("mRdp->viewport_z_trans = viewport->vtrans[2];", viewport_body)
         tri = interp.index("void Interpreter::GfxSpTri1(")
         tri_end = interp.index("mBufVbo[mBufVboLen++] = v_arr[i]->x;", tri)
-        self.assertIn("n64_viewport_clip_z", interp[tri:tri_end])
+        tri_body = interp[tri:tri_end]
+        rect_branch = tri_body.index("if (is_rect) {")
+        legacy_rect_z = "z = (z + w) / 2.0f;"
+        self.assertIn(legacy_rect_z, tri_body)
+        self.assertLess(rect_branch, tri_body.index(legacy_rect_z))
+        clip_call = ("z = n64_viewport_clip_z(z, w, mRdp->viewport_z_scale, "
+                     "mRdp->viewport_z_trans,")
+        self.assertIn(clip_call, tri_body)
+        self.assertLess(tri_body.index(legacy_rect_z), tri_body.index(clip_call))
 
     def test_interpreter_contract(self):
         interp = read("src/fast/interpreter.cpp")
