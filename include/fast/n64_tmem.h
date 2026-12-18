@@ -207,6 +207,57 @@ inline bool n64_tmem_level_axis_extent(uint8_t mask, float low, float high, uint
     return true;
 }
 
+// Bits per texel for the formats supported by the interior TMEM view resolver.
+// CI 16b/32b follow ImportTexture's RGBA fallback.
+inline uint32_t n64_tmem_format_bits(uint8_t fmt, uint8_t siz) {
+    switch (fmt) {
+        case G_IM_FMT_RGBA:
+            if (siz == G_IM_SIZ_16b) {
+                return 16;
+            }
+            if (siz == G_IM_SIZ_32b) {
+                return 32;
+            }
+            break;
+        case G_IM_FMT_IA:
+            if (siz == G_IM_SIZ_4b) {
+                return 4;
+            }
+            if (siz == G_IM_SIZ_8b) {
+                return 8;
+            }
+            if (siz == G_IM_SIZ_16b) {
+                return 16;
+            }
+            break;
+        case G_IM_FMT_I:
+            if (siz == G_IM_SIZ_4b) {
+                return 4;
+            }
+            if (siz == G_IM_SIZ_8b) {
+                return 8;
+            }
+            break;
+        case G_IM_FMT_CI:
+            if (siz == G_IM_SIZ_4b) {
+                return 4;
+            }
+            if (siz == G_IM_SIZ_8b) {
+                return 8;
+            }
+            if (siz == G_IM_SIZ_16b) {
+                return 16;
+            }
+            if (siz == G_IM_SIZ_32b) {
+                return 32;
+            }
+            break;
+        default:
+            break;
+    }
+    return 0;
+}
+
 // Contiguous N64-layout level geometry for a tile/mip level loaded as a linear
 // block: nonzero mask exponents give the 2^mask wrap period, while a zero mask
 // clamps to the explicit tile coordinates (defaults preserve the legacy 1x1
@@ -218,45 +269,7 @@ inline bool n64_tmem_level_layout(uint8_t fmt, uint8_t siz, uint8_t masks, uint8
     if (out == nullptr) {
         return false;
     }
-    uint32_t bits = 0;
-    switch (fmt) {
-        case G_IM_FMT_RGBA:
-            if (siz == G_IM_SIZ_16b) {
-                bits = 16;
-            } else if (siz == G_IM_SIZ_32b) {
-                bits = 32;
-            }
-            break;
-        case G_IM_FMT_IA:
-            if (siz == G_IM_SIZ_4b) {
-                bits = 4;
-            } else if (siz == G_IM_SIZ_8b) {
-                bits = 8;
-            } else if (siz == G_IM_SIZ_16b) {
-                bits = 16;
-            }
-            break;
-        case G_IM_FMT_I:
-            if (siz == G_IM_SIZ_4b) {
-                bits = 4;
-            } else if (siz == G_IM_SIZ_8b) {
-                bits = 8;
-            }
-            break;
-        case G_IM_FMT_CI:
-            if (siz == G_IM_SIZ_4b) {
-                bits = 4;
-            } else if (siz == G_IM_SIZ_8b) {
-                bits = 8;
-            } else if (siz == G_IM_SIZ_16b) {
-                bits = 16;
-            } else if (siz == G_IM_SIZ_32b) {
-                bits = 32;
-            }
-            break;
-        default:
-            break;
-    }
+    const uint32_t bits = n64_tmem_format_bits(fmt, siz);
     if (bits == 0 || masks > 15 || maskt > 15) {
         return false;
     }
@@ -308,10 +321,25 @@ inline N64TmemResolution n64_tmem_resolve_tile_if(const N64TmemRegionTable& tabl
         }
         if (tile.masks == 0 && tile.line_size_bytes > 0 &&
             tile.line_size_bytes < layout.row_bytes) {
-            // A zero-mask interior tile's row stride comes from its explicit
-            // geometry; a smaller TMEM line means rows overlap. Explicit-mask
-            // layouts keep the pre-existing mask-period convention.
-            return result;
+            // A zero-mask interior tile whose explicit SL/SH register span is
+            // wider than its TMEM Line register (e.g. stale shared tile-size
+            // registers) is still addressed per row at the Line stride by the
+            // hardware. Derive the view width from the line capacity and keep
+            // the explicit/mask T height clamp. Explicit-mask layouts keep the
+            // pre-existing mask-period convention.
+            const uint32_t bits = n64_tmem_format_bits(tile.fmt, tile.siz);
+            const uint64_t line_bits = static_cast<uint64_t>(tile.line_size_bytes) * 8ull;
+            if (bits == 0 || line_bits % bits != 0) {
+                return result;
+            }
+            const uint64_t line_texels = line_bits / bits;
+            const uint64_t level_bytes = static_cast<uint64_t>(tile.line_size_bytes) * layout.height;
+            if (line_texels == 0 || line_texels > 0xFFFFFFFFull || level_bytes > 0xFFFFFFFFull) {
+                return result;
+            }
+            layout.width = static_cast<uint32_t>(line_texels);
+            layout.row_bytes = tile.line_size_bytes;
+            layout.level_bytes = static_cast<uint32_t>(level_bytes);
         }
         const uint32_t remaining = region.span_bytes > offset ? region.span_bytes - offset : 0u;
         if (remaining < layout.row_bytes) {
