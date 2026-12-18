@@ -453,6 +453,23 @@ inline N64TmemImportDimensions n64_tmem_trim_import_dimensions(
     return out;
 }
 
+// Guarded horizontal byte-scale application for CI4/CI8 importers and planner.
+// Non-finite/non-positive/identity scales leave the line unchanged; oversized
+// products saturate instead of hitting float-to-uint UB.
+inline uint32_t n64_scale_ci_line_bytes(uint32_t line, float h_byte_scale) {
+    if (!std::isfinite(h_byte_scale) || h_byte_scale <= 0.0f || h_byte_scale == 1.0f) {
+        return line;
+    }
+    const double scaled = static_cast<double>(line) * static_cast<double>(h_byte_scale);
+    if (!std::isfinite(scaled) || scaled < 0.0) {
+        return line;
+    }
+    if (scaled > 4294967295.0) {
+        return 4294967295u;
+    }
+    return static_cast<uint32_t>(scaled);
+}
+
 struct N64ImportDimensionParams {
     uint8_t fmt = 0;
     uint8_t siz = 0;
@@ -514,14 +531,7 @@ inline N64TmemImportDimensions n64_plan_import_dimensions(const N64ImportDimensi
             break;
         case G_IM_FMT_CI:
             if (p.siz == G_IM_SIZ_4b || p.siz == G_IM_SIZ_8b) {
-                uint32_t scaledLine = line;
-                if (std::isfinite(p.h_byte_scale) && p.h_byte_scale > 0.0f &&
-                    p.h_byte_scale != 1.0f) {
-                    const double scaled = static_cast<double>(scaledLine) *
-                                          static_cast<double>(p.h_byte_scale);
-                    scaledLine = scaled > 4294967295.0 ? 4294967295u
-                                                       : static_cast<uint32_t>(scaled);
-                }
+                const uint32_t scaledLine = n64_scale_ci_line_bytes(line, p.h_byte_scale);
                 width = p.siz == G_IM_SIZ_4b ? scaledLine * 2u : scaledLine;
                 height = scaledLine > 0 ? p.size_bytes / scaledLine : 0u;
             } else if (p.siz == G_IM_SIZ_16b) {

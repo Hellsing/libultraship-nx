@@ -820,11 +820,8 @@ void Interpreter::ImportTextureCi4(int tile, bool importReplacement, const Resol
 
     uint32_t baseLineSizeBytes = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
                                                       source.fallback_line_size_bytes);
-    uint32_t resultLineSizeBytes = baseLineSizeBytes;
-
-    if (metadata->h_byte_scale != 1) {
-        resultLineSizeBytes *= metadata->h_byte_scale;
-    }
+    uint32_t resultLineSizeBytes =
+        n64_scale_ci_line_bytes(baseLineSizeBytes, metadata->h_byte_scale);
 
     // CI4: 2 pixels per byte
     const N64TmemImportDimensions dims =
@@ -902,10 +899,8 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement, const Resol
     }
     uint32_t baseLineSizeBytes = GetEffectiveLineSize(lineSizeBytes, fullImageLineSizeBytes, sizeBytes,
                                                       source.fallback_line_size_bytes);
-    uint32_t resultLineSizeBytes = baseLineSizeBytes;
-    if (metadata->h_byte_scale != 1) {
-        resultLineSizeBytes *= metadata->h_byte_scale;
-    }
+    uint32_t resultLineSizeBytes =
+        n64_scale_ci_line_bytes(baseLineSizeBytes, metadata->h_byte_scale);
     for (uint32_t i = 0, j = 0; i < sizeBytes; j += fullImageLineSizeBytes - lineSizeBytes) {
         for (uint32_t k = 0; k < lineSizeBytes; i++, k++, j++) {
             uint8_t idx = addr[j];
@@ -1128,13 +1123,13 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement, const R
     // non-palette raw loaders keep their legacy metadata-driven dimensions;
     // all standard importers and raw palette textures (which ImportTextureRaw
     // routes to Ci4/Ci8) use the trimmed import planner dimensions in the key.
+    const bool raw_flag = (texFlags & TEX_FLAG_LOAD_AS_RAW) != 0;
     const bool raw_palette =
-        metadata != nullptr &&
+        raw_flag && metadata != nullptr &&
         (metadata->type == Fast::TextureType::Palette4bpp ||
          metadata->type == Fast::TextureType::Palette8bpp);
     N64TmemImportDimensions importDims{};
-    if ((texFlags & TEX_FLAG_LOAD_AS_IMG) == 0 &&
-        ((texFlags & TEX_FLAG_LOAD_AS_RAW) == 0 || raw_palette)) {
+    if ((texFlags & TEX_FLAG_LOAD_AS_IMG) == 0 && (!raw_flag || raw_palette)) {
         const uint8_t planFmt = raw_palette ? G_IM_FMT_CI : fmt;
         const uint8_t planSiz =
             raw_palette
