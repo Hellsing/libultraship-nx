@@ -26,6 +26,28 @@ class SdkContractTests(unittest.TestCase):
             self.assertIn(needle, helper)
         self.assertNotIn("32767.0f", helper)
 
+    def test_task_start_default_rdp_state_and_viewport_depth_contract(self):
+        helper = read("include/fast/n64_rdp.h")
+        for needle in ("N64_RDP_TASK_DEFAULT_OTHER_MODE_L",
+                       "N64_RDP_TASK_DEFAULT_OTHER_MODE_H",
+                       "n64_apply_task_start_defaults",
+                       "N64_RDP_VIEWPORT_Z_DEFAULT_SCALE",
+                       "N64_RDP_VIEWPORT_Z_DEFAULT_TRANS",
+                       "n64_viewport_window_z",
+                       "n64_viewport_clip_z"):
+            self.assertIn(needle, helper)
+        interp = read("src/fast/interpreter.cpp")
+        start = interp.index("void Interpreter::Run(")
+        end = interp.index("mGetPixelDepthPending.clear();", start)
+        self.assertIn("n64_apply_task_start_defaults", interp[start:end])
+        viewport = interp.index("void Interpreter::CalcAndSetViewport(")
+        viewport_end = interp.index("\n}\n", viewport)
+        self.assertIn("vscale[2]", interp[viewport:viewport_end])
+        self.assertIn("vtrans[2]", interp[viewport:viewport_end])
+        tri = interp.index("void Interpreter::GfxSpTri1(")
+        tri_end = interp.index("struct GfxClipParameters clip_parameters", tri)
+        self.assertIn("n64_viewport_clip_z", interp[tri:tri_end])
+
     def test_interpreter_contract(self):
         interp = read("src/fast/interpreter.cpp")
         for needle in ("n64_derive_rdp_state", "n64_prim_depth_to_clip",
