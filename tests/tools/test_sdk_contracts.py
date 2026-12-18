@@ -130,6 +130,23 @@ class SdkContractTests(unittest.TestCase):
         self.assertGreaterEqual(interp.count("!n64_texture_upload_dimensions_valid("), 8,
                                 "importers lack upload dimension guards")
 
+    def test_tmem_geometry_cache_contract(self):
+        tmem = read("include/fast/n64_tmem.h")
+        for needle in ("n64_tmem_level_axis_extent", "n64_tmem_level_layout",
+                       "tile.uls, tile.ult, tile.lrs, tile.lrt",
+                       "result.layout.height = rows"):
+            self.assertIn(needle, tmem)
+        cache = read("include/fast/texture_cache.h")
+        for needle in ("uint32_t layout_width", "uint32_t layout_height",
+                       "uint32_t layout_row_bytes"):
+            self.assertIn(needle, cache)
+        interp = read("src/fast/interpreter.cpp")
+        start = interp.index("const TextureCacheKey key =")
+        call = interp[start:start + 600]
+        for needle in ("source.key.layout_width", "source.key.layout_height",
+                       "source.key.layout_row_bytes"):
+            self.assertIn(needle, call)
+
     def test_templates_use_captured_alpha_for_dynamic_threshold(self):
         expected = {
             "src/fast/shaders/deko3d/default.shader.glsl":

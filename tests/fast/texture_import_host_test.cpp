@@ -21,6 +21,7 @@
 //     explicit tile geometry (N64 Programming Manual 13.4.7/13.4.11).
 
 #include "fast/n64_tmem.h"
+#include "fast/texture_cache.h"
 
 #include <array>
 #include <cmath>
@@ -1260,6 +1261,56 @@ void TestZeroMaskOverlapNullAndSourceKey() {
     Check(negativeKey.generation == 0, "negative region index yields zero generation");
 }
 
+void TestZeroMaskTextureCacheKeyGeometry() {
+    const std::vector<uint8_t> source = MakeSyntheticI8Source();
+    const uint8_t* addr = source.data() + kI8ResolvedSourceOffset;
+    Fixture fixture{};
+    SetupI8LoadFixture(fixture);
+    const N64TmemTileConfig tileA = MakeI8InteriorTile(4); // layout 32x64, row 32
+    const N64TmemTileConfig tileB =
+        MakeTile(kI8RenderTmemWord, G_IM_FMT_I, G_IM_SIZ_8b, 0, 0, 2, 16, 128); // layout 16x128, row 16
+    const N64TmemResolution resA = n64_tmem_resolve_tile(fixture.table, tileA);
+    const N64TmemResolution resB = n64_tmem_resolve_tile(fixture.table, tileB);
+    Check(resA.found && resB.found, "texture cache geometry fixtures resolve");
+    CheckEq(resA.layout.level_bytes, resB.layout.level_bytes, "cache fixture geometries share byte size");
+
+    const TextureCacheKey keyA = MakeTextureCacheKey(
+        addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resA.layout.level_bytes,
+        resA.layout.width, resA.layout.height, resA.layout.row_bytes);
+    const TextureCacheKey keyA2 = MakeTextureCacheKey(
+        addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resA.layout.level_bytes,
+        resA.layout.width, resA.layout.height, resA.layout.row_bytes);
+    const TextureCacheKey keyB = MakeTextureCacheKey(
+        addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resB.layout.level_bytes,
+        resB.layout.width, resB.layout.height, resB.layout.row_bytes);
+    Check(keyA == keyA2, "same interior geometry produces equal texture cache keys");
+    Check(!(keyA == keyB), "texture cache key distinguishes interior tile geometry");
+    CheckEq(keyA.layout_width, 32u, "texture cache key layout width A");
+    CheckEq(keyA.layout_height, 64u, "texture cache key layout height A");
+    CheckEq(keyA.layout_row_bytes, 32u, "texture cache key layout row bytes A");
+    CheckEq(keyB.layout_width, 16u, "texture cache key layout width B");
+    CheckEq(keyB.layout_height, 128u, "texture cache key layout height B");
+    CheckEq(keyB.layout_row_bytes, 16u, "texture cache key layout row bytes B");
+
+    const TextureCacheKey legacyA =
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resA.layout.level_bytes);
+    const TextureCacheKey legacyB =
+        MakeTextureCacheKey(addr, G_IM_FMT_I, G_IM_SIZ_8b, 0, nullptr, nullptr, resB.layout.level_bytes);
+    Check(legacyA == legacyB, "legacy 7-argument texture cache key stays back-compatible");
+    CheckEq(legacyA.layout_width, 0u, "legacy cache key defaults layout width to zero");
+    CheckEq(legacyA.layout_height, 0u, "legacy cache key defaults layout height to zero");
+    CheckEq(legacyA.layout_row_bytes, 0u, "legacy cache key defaults layout row bytes to zero");
+    Check(!(legacyA == keyA), "geometry-aware cache key differs from legacy key");
+
+    TextureCacheKey aggregate{};
+    aggregate.texture_addr = addr;
+    aggregate.fmt = G_IM_FMT_I;
+    aggregate.siz = G_IM_SIZ_8b;
+    CheckEq(aggregate.layout_width, 0u, "default TextureCacheKey layout width is zero");
+    CheckEq(aggregate.layout_height, 0u, "default TextureCacheKey layout height is zero");
+    CheckEq(aggregate.layout_row_bytes, 0u, "default TextureCacheKey layout row bytes is zero");
+}
+
 void TestLegacyNegativeControl() {
     // Simulate the pre-fix two-slot rule directly: slot = tmem != 0, latest
     // nonzero-slot load wins, no interior level offset/layout.
@@ -1317,6 +1368,7 @@ int main() {
     TestZeroMaskPartialInsufficientUnsupported();
     TestZeroMaskHDAndAddressEdgeCases();
     TestZeroMaskOverlapNullAndSourceKey();
+    TestZeroMaskTextureCacheKeyGeometry();
     TestLegacyNegativeControl();
 
     if (g_failures != 0) {
