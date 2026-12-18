@@ -324,12 +324,6 @@ static uint32_t GetTileSizeFromCoordinates(float low, float high) {
     return n64_get_tile_size_from_coordinates(low, high);
 }
 
-// Loaded size is HD-scaled but the tile region is raw N64 texels; normalize before comparing.
-static bool IsPyramidLike(uint32_t width, uint32_t height, uint32_t tileW, uint32_t tileH, float hByteScale,
-                          float vPixelScale) {
-    return n64_is_pyramid_like(width, height, tileW, tileH, hByteScale, vPixelScale);
-}
-
 ResolvedTextureSource Interpreter::ResolveTextureSource(int tile) const {
     ResolvedTextureSource source{};
     const auto& tileState = mRdp->texture_tile[tile];
@@ -481,27 +475,14 @@ void Interpreter::ImportTextureRgba32(int tile, bool importReplacement, const Re
     // Clamp to the rendered region only when the loaded buffer is ~1.33x of it (mipmap
     // pyramid signature). Window-scrolling tiles have loaded ≈ rendered or loaded >> rendered;
     // skip both. CLAMP wrap mode always opts in.
-    uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    bool pyramidLike = IsPyramidLike(width, height, tile_w, tile_h, metadata->h_byte_scale, metadata->v_pixel_scale);
-    bool clampS = (mRdp->texture_tile[tile].cms & G_TX_CLAMP) != 0;
-    bool clampT = (mRdp->texture_tile[tile].cmt & G_TX_CLAMP) != 0;
-    // A masked axis wraps every 2^mask texels, so trim an over-loaded texture back to that.
-    // Skip a mask smaller than the tile region though - that's stale tile state, not a real load.
-    uint32_t maskW = mRdp->texture_tile[tile].masks;
-    uint32_t maskH = mRdp->texture_tile[tile].maskt;
-    if (maskW != 0 && (1u << maskW) >= tile_w && (1u << maskW) < width) {
-        width = 1u << maskW;
-    }
-    if (maskH != 0 && (1u << maskH) >= tile_h && (1u << maskH) < height) {
-        height = 1u << maskH;
-    }
-    if ((pyramidLike || clampS) && tile_w > 0 && tile_w < width) {
-        width = tile_w;
-    }
-    if ((pyramidLike || clampT) && tile_h > 0 && tile_h < height) {
-        height = tile_h;
-    }
+    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
+    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
+        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
+        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
+    width = trimmed.width;
+    height = trimmed.height;
 
     if (full_image_line_size_bytes == size_bytes) {
         full_image_line_size_bytes = width * 4;
@@ -553,6 +534,14 @@ void Interpreter::ImportTextureIA4(int tile, bool importReplacement, const Resol
     if (fullImageLineSizeBytes == sizeBytes) {
         fullImageLineSizeBytes = widthBytes;
     }
+    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
+    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
+        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
+        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
+    width = trimmed.width;
+    height = trimmed.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -602,6 +591,14 @@ void Interpreter::ImportTextureIA8(int tile, bool importReplacement, const Resol
     if (fullImageLineSizeBytes == sizeBytes) {
         fullImageLineSizeBytes = width;
     }
+    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
+    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
+        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
+        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
+    width = trimmed.width;
+    height = trimmed.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -652,6 +649,14 @@ void Interpreter::ImportTextureIA16(int tile, bool importReplacement, const Reso
     if (full_image_line_size_bytes == size_bytes) {
         full_image_line_size_bytes = width * 2;
     }
+    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
+    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
+        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
+        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
+    width = trimmed.width;
+    height = trimmed.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -707,6 +712,14 @@ void Interpreter::ImportTextureI4(int tile, bool importReplacement, const Resolv
     if (fullImageLineSizeBytes == sizeBytes) {
         fullImageLineSizeBytes = width / 2;
     }
+    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
+    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
+        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
+        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
+    width = trimmed.width;
+    height = trimmed.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -762,6 +775,14 @@ void Interpreter::ImportTextureI8(int tile, bool importReplacement, const Resolv
     if (fullImageLineSizeBytes == sizeBytes) {
         fullImageLineSizeBytes = width;
     }
+    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
+    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
+        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
+        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
+    width = trimmed.width;
+    height = trimmed.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;
@@ -825,27 +846,14 @@ void Interpreter::ImportTextureCi4(int tile, bool importReplacement, const Resol
     // Clamp to the rendered region only when the loaded buffer is ~1.33x of it (mipmap
     // pyramid signature). Window-scrolling tiles have loaded ≈ rendered or loaded >> rendered;
     // skip both. CLAMP wrap mode always opts in.
-    uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    bool pyramidLike = IsPyramidLike(width, height, tile_w, tile_h, metadata->h_byte_scale, metadata->v_pixel_scale);
-    bool clampS = (mRdp->texture_tile[tile].cms & G_TX_CLAMP) != 0;
-    bool clampT = (mRdp->texture_tile[tile].cmt & G_TX_CLAMP) != 0;
-    // A masked axis wraps every 2^mask texels, so trim an over-loaded texture back to that.
-    // Skip a mask smaller than the tile region though - that's stale tile state, not a real load.
-    uint32_t maskW = mRdp->texture_tile[tile].masks;
-    uint32_t maskH = mRdp->texture_tile[tile].maskt;
-    if (maskW != 0 && (1u << maskW) >= tile_w && (1u << maskW) < width) {
-        width = 1u << maskW;
-    }
-    if (maskH != 0 && (1u << maskH) >= tile_h && (1u << maskH) < height) {
-        height = 1u << maskH;
-    }
-    if ((pyramidLike || clampS) && tile_w > 0 && tile_w < width) {
-        width = tile_w;
-    }
-    if ((pyramidLike || clampT) && tile_h > 0 && tile_h < height) {
-        height = tile_h;
-    }
+    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
+    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
+        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
+        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
+    width = trimmed.width;
+    height = trimmed.height;
 
     if (fullImageLineSizeBytes == sizeBytes) {
         fullImageLineSizeBytes = resultLineSizeBytes;
@@ -937,27 +945,14 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement, const Resol
     // Clamp to the rendered region only when the loaded buffer is ~1.33x of it (mipmap
     // pyramid signature). Window-scrolling tiles have loaded ≈ rendered or loaded >> rendered;
     // skip both. CLAMP wrap mode always opts in.
-    uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
-    uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
-    bool pyramidLike = IsPyramidLike(width, height, tile_w, tile_h, metadata->h_byte_scale, metadata->v_pixel_scale);
-    bool clampS = (mRdp->texture_tile[tile].cms & G_TX_CLAMP) != 0;
-    bool clampT = (mRdp->texture_tile[tile].cmt & G_TX_CLAMP) != 0;
-    // A masked axis wraps every 2^mask texels, so trim an over-loaded texture back to that.
-    // Skip a mask smaller than the tile region though - that's stale tile state, not a real load.
-    uint32_t maskW = mRdp->texture_tile[tile].masks;
-    uint32_t maskH = mRdp->texture_tile[tile].maskt;
-    if (maskW != 0 && (1u << maskW) >= tile_w && (1u << maskW) < width) {
-        width = 1u << maskW;
-    }
-    if (maskH != 0 && (1u << maskH) >= tile_h && (1u << maskH) < height) {
-        height = 1u << maskH;
-    }
-    if ((pyramidLike || clampS) && tile_w > 0 && tile_w < width) {
-        width = tile_w;
-    }
-    if ((pyramidLike || clampT) && tile_h > 0 && tile_h < height) {
-        height = tile_h;
-    }
+    const uint32_t tile_w = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
+    const uint32_t tile_h = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        width, height, tile_w, tile_h, mRdp->texture_tile[tile].masks,
+        mRdp->texture_tile[tile].maskt, mRdp->texture_tile[tile].cms,
+        mRdp->texture_tile[tile].cmt, metadata->h_byte_scale, metadata->v_pixel_scale);
+    width = trimmed.width;
+    height = trimmed.height;
 
     if (!n64_texture_upload_dimensions_valid(width, height, (uint32_t)mRapi->GetMaxTextureSize())) {
         return;

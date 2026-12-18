@@ -412,6 +412,38 @@ inline bool n64_is_pyramid_like(uint32_t width, uint32_t height, uint32_t tileW,
     return renderedPixels > 0 && loadedPixels > renderedPixels && loadedPixels * 8 < renderedPixels * 13;
 }
 
+struct N64TmemImportDimensions {
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// Shared wrap-period/pyramid/clamp trim for imported textures and tri UV
+// sizing. Both paths must agree on the effective dimensions so normalized UVs
+// map to the rows actually uploaded.
+inline N64TmemImportDimensions n64_tmem_trim_import_dimensions(
+    uint32_t width, uint32_t height, uint32_t tile_w, uint32_t tile_h,
+    uint8_t masks, uint8_t maskt, uint8_t cms, uint8_t cmt,
+    float h_byte_scale = 1.0f, float v_pixel_scale = 1.0f) {
+    N64TmemImportDimensions out{ width, height };
+    const bool pyramid_like =
+        n64_is_pyramid_like(width, height, tile_w, tile_h, h_byte_scale, v_pixel_scale);
+    // A masked axis wraps every 2^mask texels, so trim an over-loaded texture
+    // back to that. Skip a mask smaller than the tile region (stale tile state).
+    if (masks != 0 && masks <= 15 && (1u << masks) >= tile_w && (1u << masks) < out.width) {
+        out.width = 1u << masks;
+    }
+    if (maskt != 0 && maskt <= 15 && (1u << maskt) >= tile_h && (1u << maskt) < out.height) {
+        out.height = 1u << maskt;
+    }
+    if ((pyramid_like || (cms & G_TX_CLAMP) != 0) && tile_w > 0 && tile_w < out.width) {
+        out.width = tile_w;
+    }
+    if ((pyramid_like || (cmt & G_TX_CLAMP) != 0) && tile_h > 0 && tile_h < out.height) {
+        out.height = tile_h;
+    }
+    return out;
+}
+
 inline uint8_t n64_scale_5_8(uint32_t value) {
     return static_cast<uint8_t>(((value)*0xFF) / 0x1F);
 }
@@ -595,23 +627,11 @@ inline N64TmemTriTextureSizes n64_tmem_compute_tri_texture_sizes(const N64TmemTr
         tex_width = static_cast<uint32_t>(std::lround(tex_width / hbs));
         tex_height = static_cast<uint32_t>(std::lround(tex_height / vps));
     }
-    bool pyrLike = n64_is_pyramid_like(tex_width, tex_height, out.width2, out.height2, 1.0f, 1.0f);
-    // Same wrap-period trim as the import paths. The >= width2 guard skips a stale
-    // mask left by an FB blit (the pause background), which would otherwise tile the FB.
-    if (p.masks != 0 && (1u << p.masks) >= out.width2 && (1u << p.masks) < tex_width) {
-        tex_width = 1u << p.masks;
-    }
-    if (p.maskt != 0 && (1u << p.maskt) >= out.height2 && (1u << p.maskt) < tex_height) {
-        tex_height = 1u << p.maskt;
-    }
-    if ((pyrLike || (p.cms & G_TX_CLAMP)) && out.width2 > 0 && out.width2 < tex_width) {
-        tex_width = out.width2;
-    }
-    if ((pyrLike || (p.cmt & G_TX_CLAMP)) && out.height2 > 0 && out.height2 < tex_height) {
-        tex_height = out.height2;
-    }
-    out.width = tex_width;
-    out.height = tex_height;
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        tex_width, tex_height, out.width2, out.height2, p.masks, p.maskt, p.cms, p.cmt,
+        1.0f, 1.0f);
+    out.width = trimmed.width;
+    out.height = trimmed.height;
     return out;
 }
 
@@ -702,25 +722,13 @@ inline N64Rgba16ImportPlan n64_plan_rgba16_import(const N64Rgba16ImportParams& p
     uint32_t width = widthBytes / 2;
     uint32_t height = widthBytes > 0 ? p.size_bytes / widthBytes : 0;
 
-    uint32_t tile_w = n64_get_tile_size_from_coordinates(p.uls, p.lrs);
-    uint32_t tile_h = n64_get_tile_size_from_coordinates(p.ult, p.lrt);
-    bool pyramidLike = n64_is_pyramid_like(width, height, tile_w, tile_h, p.h_byte_scale, p.v_pixel_scale);
-    bool clampS = (p.cms & G_TX_CLAMP) != 0;
-    bool clampT = (p.cmt & G_TX_CLAMP) != 0;
-    uint32_t maskW = p.masks;
-    uint32_t maskH = p.maskt;
-    if (maskW != 0 && (1u << maskW) >= tile_w && (1u << maskW) < width) {
-        width = 1u << maskW;
-    }
-    if (maskH != 0 && (1u << maskH) >= tile_h && (1u << maskH) < height) {
-        height = 1u << maskH;
-    }
-    if ((pyramidLike || clampS) && tile_w > 0 && tile_w < width) {
-        width = tile_w;
-    }
-    if ((pyramidLike || clampT) && tile_h > 0 && tile_h < height) {
-        height = tile_h;
-    }
+    const uint32_t tile_w = n64_get_tile_size_from_coordinates(p.uls, p.lrs);
+    const uint32_t tile_h = n64_get_tile_size_from_coordinates(p.ult, p.lrt);
+    const N64TmemImportDimensions trimmed = n64_tmem_trim_import_dimensions(
+        width, height, tile_w, tile_h, p.masks, p.maskt, p.cms, p.cmt,
+        p.h_byte_scale, p.v_pixel_scale);
+    width = trimmed.width;
+    height = trimmed.height;
 
     // A single line of pixels should not equal the entire image (height == 1 non-withstanding)
     uint32_t fullImageLineSizeBytes = p.full_image_line_size_bytes;

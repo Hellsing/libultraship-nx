@@ -58,6 +58,16 @@ python tests/run_texture_cache_host_test.py
   legacy 7-argument compatibility), RGBA16 stride and decoded mip pixels,
   fallback-slot preservation, bounded-region eviction, all supported format
   layouts, fail-closed empty lookup, and a legacy two-slot negative control.
+  A two-load synthetic I4 fixture covers stale shared SL/SH registers wider
+  than the tile Line register at TMEM 0xC0..0xF0: the resolver derives a
+  16-texel line-stride view with asymmetric odd-row texel checks, source-key
+  geometry assertions, 16b/32b format variants, and fail-closed guards for
+  lines that cannot hold a whole texel. Import-dimension parity fixtures check
+  that the shared wrap-period/pyramid/clamp trim helper crops an exact-base I4
+  view from 16x256 to 16x32 before UV normalization, samples only rows 0..15,
+  and matches tri sizing; the SDK contract test requires every raw importer
+  (RGBA32, IA4/IA8/IA16, I4/I8, Ci4/Ci8) and the RGBA16 plan to call the
+  shared trim helper.
 * `tests/run_texture_cache_host_test.py` - compiles the extracted
   `include/fast/texture_cache.h` core and real RGBA16 decoder helpers under
   strict ASan+UBSan (`-fno-sanitize-recover=undefined`) with synthetic mutable
