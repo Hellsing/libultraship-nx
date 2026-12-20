@@ -11,6 +11,7 @@
 #include "ship/utils/StringHelper.h"
 #include <sstream>
 #include <algorithm>
+#include <cmath>
 
 #include "ship/Context.h"
 #include "ship/window/Window.h"
@@ -227,6 +228,9 @@ float ControllerStick::GetAxisDirectionValue(Direction direction) {
 }
 
 void ControllerStick::Process(int8_t& x, int8_t& y) {
+    x = 0;
+    y = 0;
+
     double sx = GetAxisDirectionValue(RIGHT) - GetAxisDirectionValue(LEFT);
     double sy = GetAxisDirectionValue(UP) - GetAxisDirectionValue(DOWN);
 
@@ -235,15 +239,18 @@ void ControllerStick::Process(int8_t& x, int8_t& y) {
 
     // create scaled circular dead-zone
     auto len = sqrt(ux * ux + uy * uy);
-    if (len < mDeadzone) {
-        len = 0;
+    if (mDeadzone >= MAX_AXIS_RANGE || len <= mDeadzone || len == 0.0) {
+        ux = 0.0;
+        uy = 0.0;
     } else if (len > MAX_AXIS_RANGE) {
         len = MAX_AXIS_RANGE / len;
+        ux *= len;
+        uy *= len;
     } else {
         len = (len - mDeadzone) * MAX_AXIS_RANGE / (MAX_AXIS_RANGE - mDeadzone) / len;
+        ux *= len;
+        uy *= len;
     }
-    ux *= len;
-    uy *= len;
 
     // bound diagonals to an octagonal range {-69 ... +69}
     if (ux != 0.0 && uy != 0.0) {
@@ -269,9 +276,14 @@ void ControllerStick::Process(int8_t& x, int8_t& y) {
         uy = std::sin(newAngle) * distance * MAX_AXIS_RANGE;
     }
 
+    if (!std::isfinite(ux) || !std::isfinite(uy)) {
+        ux = 0.0;
+        uy = 0.0;
+    }
+
     // assign back to original sign
-    x = copysign(ux, sx);
-    y = copysign(uy, sy);
+    x = (int8_t)copysign(ux, sx);
+    y = (int8_t)copysign(uy, sy);
 }
 
 bool ControllerStick::AddOrEditAxisDirectionMappingFromRawPress(Direction direction, std::string id) {
@@ -409,15 +421,21 @@ bool ControllerStick::SensitivityIsDefault() {
     return mSensitivityPercentage == DEFAULT_STICK_SENSITIVITY_PERCENTAGE;
 }
 
-void ControllerStick::SetDeadzone(uint8_t deadzonePercentage) {
+void ControllerStick::SetDeadzone(uint8_t deadzonePercentage, bool saveToConfig) {
+    if (deadzonePercentage > 100) {
+        deadzonePercentage = 100;
+    }
     mDeadzonePercentage = deadzonePercentage;
     mDeadzone = MAX_AXIS_RANGE * (deadzonePercentage / 100.0f);
-    Ship::Context::GetRawInstance()->GetConsoleVariables()->SetInteger(
+    auto cvars = Ship::Context::GetRawInstance()->GetConsoleVariables();
+    cvars->SetInteger(
         StringHelper::Sprintf(CVAR_PREFIX_CONTROLLERS ".Port%d.%s.DeadzonePercentage", mPortIndex + 1,
                               stickIndexToConfigStickIndexName[mStickIndex].c_str())
             .c_str(),
         mDeadzonePercentage);
-    Ship::Context::GetRawInstance()->GetConsoleVariables()->Save();
+    if (saveToConfig) {
+        cvars->Save();
+    }
 }
 
 void ControllerStick::ResetDeadzoneToDefault() {

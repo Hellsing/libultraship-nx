@@ -171,6 +171,23 @@ bool ArchiveManager::WriteFile(std::shared_ptr<Archive> archive, const std::stri
     return false; // Failed to write file
 }
 
+bool ArchiveManager::WriteFiles(std::shared_ptr<Archive> archive,
+                                const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files) {
+    if (!archive) {
+        return false;
+    }
+    if (!archive->WriteFiles(files)) {
+        return false;
+    }
+    for (const auto& [filePath, data] : files) {
+        (void)data;
+        const auto hash = CRC64(filePath.c_str());
+        mHashes[hash] = filePath;
+        mFileToArchive[hash] = archive;
+    }
+    return true;
+}
+
 size_t ArchiveManager::RemoveArchive(const std::string& path) {
     for (size_t i = 0; i < mArchives.size(); i++) {
         if (path == mArchives[i]->GetPath()) {

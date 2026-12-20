@@ -122,6 +122,15 @@ class ArchiveManager {
     bool WriteFile(std::shared_ptr<Archive> archive, const std::string& filename, const std::vector<uint8_t>& data);
 
     /**
+     * @brief Writes raw data for multiple files in one archive transaction.
+     * @param archive Target archive (must be mounted and writable).
+     * @param files   Pairs of virtual path and raw bytes.
+     * @return true on success.
+     */
+    bool WriteFiles(std::shared_ptr<Archive> archive,
+                    const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files);
+
+    /**
      * @brief Checks whether any mounted archive contains a file at the given path.
      * @param filePath Virtual path to check.
      * @return true if at least one archive has the file.

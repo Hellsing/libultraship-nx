@@ -4,6 +4,8 @@
 #include <string>
 #include <unordered_map>
 #include <mutex>
+#include <utility>
+#include <vector>
 #include "ship/utils/binarytools/BinaryReader.h"
 
 namespace tinyxml2 {
@@ -183,6 +185,16 @@ class Archive : public std::enable_shared_from_this<Archive> {
      * @return true on success.
      */
     virtual bool WriteFile(const std::string& filename, const std::vector<uint8_t>& data) = 0;
+
+    /**
+     * @brief Writes multiple files in one archive transaction where supported.
+     *
+     * The default implementation calls WriteFile for each entry; archive
+     * backends should override this to perform a single close/reopen cycle
+     * instead of rewriting the container once per file.
+     */
+    virtual bool WriteFiles(
+        const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files);
 
   protected:
     /** @brief Sets the loaded state flag. Called by Load() / Unload(). */

@@ -66,6 +66,14 @@ bool ControlDeck::ProcessMouseButtonEvent(bool isPressed, MouseBtn button) {
     return result;
 }
 
+void ControlDeck::SetPumpEventsOnWrite(bool enabled) {
+    mPumpEventsOnWrite = enabled;
+}
+
+bool ControlDeck::PumpEventsOnWrite() const {
+    return mPumpEventsOnWrite;
+}
+
 bool ControlDeck::AllGameInputBlocked() {
     return !mGameInputBlockers.empty();
 }

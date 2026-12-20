@@ -80,6 +80,13 @@ class ControlDeck {
      */
     void UnblockGameInput(int32_t blockId);
 
+    /** @brief Controls whether WriteToOSContPad pumps SDL events itself.
+     *  Default true preserves standalone SDK behaviour; applications that own
+     *  a single authoritative input update path may disable it and call
+     *  SDL_PumpEvents exactly once before writing pads. */
+    void SetPumpEventsOnWrite(bool enabled);
+    bool PumpEventsOnWrite() const;
+
     /** @brief Returns true if any blocker has blocked gamepad game input. */
     bool GamepadGameInputBlocked();
 
@@ -139,6 +146,7 @@ class ControlDeck {
 
   private:
     uint8_t* mControllerBits = nullptr;
+    bool mPumpEventsOnWrite = true;
     std::unordered_map<int32_t, bool> mGameInputBlockers;
     std::shared_ptr<ConnectedPhysicalDeviceManager> mConnectedPhysicalDeviceManager;
     std::shared_ptr<GlobalSDLDeviceSettings> mGlobalSDLDeviceSettings;

@@ -1,6 +1,8 @@
 #include "ship/Context.h"
 #include "ship/controller/controldevice/controller/mapping/keyboard/KeyboardScancodes.h"
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <SDL2/SDL.h>
 #include <spdlog/sinks/rotating_file_sink.h>
@@ -173,8 +175,48 @@ bool Context::InitLogging(spdlog::level::level_enum debugBuildLogLevel,
 #endif
 
         auto logPath = GetPathRelativeToAppDirectory(("logs/" + GetName() + ".log"));
-        auto fileSink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(logPath, 1024 * 1024 * 10, 10);
-        sinks.push_back(fileSink);
+        /* Safe file logging: create the logs directory when possible, but
+           never append to/rotate an existing binary/unrelated user file. */
+        bool useFileSink = false;
+        try {
+            const std::filesystem::path logFile(logPath);
+            const std::filesystem::path logDir = logFile.parent_path();
+            std::error_code ec;
+            if (!logDir.empty()) {
+                std::filesystem::create_directories(logDir, ec);
+            }
+            bool safe = true;
+            if (std::filesystem::exists(logFile, ec) && !ec) {
+                if (!std::filesystem::is_regular_file(logFile, ec) || ec) {
+                    safe = false;
+                } else {
+                    std::ifstream probe(logFile, std::ios::binary);
+                    char sample[512];
+                    probe.read(sample, sizeof(sample));
+                    const std::streamsize got = probe.gcount();
+                    for (std::streamsize i = 0; i < got; ++i) {
+                        if (sample[i] == '\0') {
+                            safe = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            std::error_code dirEc;
+            if (safe && (logDir.empty() || std::filesystem::is_directory(logDir, dirEc))) {
+                auto fileSink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
+                    logPath, 1024 * 1024 * 10, 10);
+                sinks.push_back(fileSink);
+                useFileSink = true;
+            }
+        } catch (const std::exception&) {
+            useFileSink = false;
+        }
+        if (!useFileSink && sinks.empty()) {
+            /* Keep logging functional even when the file sink is skipped on
+               a build without a console sink. */
+            sinks.push_back(std::make_shared<spdlog::sinks::null_sink_mt>());
+        }
 #ifdef _DEBUG
         mLogger = std::make_shared<spdlog::logger>("multi_sink", sinks.begin(), sinks.end());
         GetLogger()->set_level(debugBuildLogLevel);
@@ -240,7 +282,13 @@ bool Context::InitResourceManager(const std::vector<std::string>& archivePaths,
 
     mMainPath = GetConfig()->GetString("Game.Main Archive", GetAppDirectoryPath());
     mPatchesPath = GetConfig()->GetString("Game.Patches Archive", GetAppDirectoryPath() + "/mods");
-    if (archivePaths.empty()) {
+    if (archivePaths.empty() && allowEmptyPaths) {
+        /* Explicit deferred start: do not scan the application directory or
+           default mods folder for arbitrary OTR/ZIP/O2R files.  The caller
+           mounts a strictly validated archive later via ArchiveManager. */
+        mResourceManager = std::make_unique<ResourceManager>();
+        GetResourceManager()->Init({}, validHashes, reservedThreadCount);
+    } else if (archivePaths.empty()) {
         std::vector<std::string> paths = std::vector<std::string>();
         paths.push_back(mMainPath);
         paths.push_back(mPatchesPath);

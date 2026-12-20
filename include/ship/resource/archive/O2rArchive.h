@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "zip.h"
@@ -55,6 +56,10 @@ class O2rArchive final : virtual public Archive {
      * @return true on success.
      */
     bool WriteFile(const std::string& filename, const std::vector<uint8_t>& data);
+
+    /** @brief Writes all files in one libzip transaction and reopens read-only. */
+    bool WriteFiles(
+        const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files) override;
 
     /**
      * @brief Loads a file from the archive by its virtual path.

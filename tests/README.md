@@ -14,6 +14,7 @@ python tests/run_render_diagnostics_test.py
 python tests/run_render_semantics_host_test.py
 python tests/run_texture_import_host_test.py
 python tests/run_texture_cache_host_test.py
+python tests/run_config_save_host_test.py
 ```
 
 * `tests/tools/test_uam_symbol_rename.py` — synthetic nm/readelf fixtures and
@@ -76,6 +77,12 @@ python tests/run_texture_cache_host_test.py
   import width/height and keep trimmed vs untrimmed uploads as distinct map
   entries. The SDK contract test requires every raw importer (RGBA32,
   IA4/IA8/IA16, I4/I8, Ci4/Ci8) and the RGBA16 plan to use the shared planner.
+* `tests/run_config_save_host_test.py` - compiles the real
+  `src/ship/config/Config.cpp` against minimal stubs and verifies safe atomic
+  config persistence: unique temp/backup siblings never clobber user `.tmp`
+  files, existing valid config is backed up/restored on crash or failed-read
+  recovery, invalid backups are left untouched, non-regular paths are refused,
+  and unrelated settings are preserved on reload.
 * `tests/run_texture_cache_host_test.py` - compiles the extracted
   `include/fast/texture_cache.h` core and real RGBA16 decoder helpers under
   strict ASan+UBSan (`-fno-sanitize-recover=undefined`) with synthetic mutable

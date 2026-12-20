@@ -106,6 +106,15 @@ void Archive::Unload() {
     SetLoaded(false);
 }
 
+bool Archive::WriteFiles(const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files) {
+    for (const auto& [path, data] : files) {
+        if (!WriteFile(path, data)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::shared_ptr<File> Archive::LoadFile(uint64_t hash) {
     const std::string& filePath =
         *Context::GetRawInstance()->GetResourceManager()->GetArchiveManager()->HashToString(hash);

@@ -149,10 +149,13 @@ class ControllerStick {
     void ResetDeadzoneToDefault();
 
     /**
-     * @brief Sets the dead-zone and saves to Config.
+     * @brief Sets the dead-zone.
      * @param deadzonePercentage Dead-zone radius as a percentage of full scale.
+     * @param saveToConfig When true (default), persist immediately; callers
+     *        that batch UI edits may pass false to update runtime/cvar state
+     *        and save once later.
      */
-    void SetDeadzone(uint8_t deadzonePercentage);
+    void SetDeadzone(uint8_t deadzonePercentage, bool saveToConfig = true);
 
     /** @brief Returns the current dead-zone percentage. */
     uint8_t GetDeadzonePercentage();

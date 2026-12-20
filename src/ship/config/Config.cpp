@@ -1,5 +1,8 @@
 #include "ship/config/Config.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <string>
 #include <filesystem>
@@ -12,6 +15,64 @@
 namespace fs = std::filesystem;
 
 namespace Ship {
+namespace {
+std::string UniqueFileSuffix() {
+    static std::atomic<uint64_t> counter{ 0 };
+    const uint64_t tick = static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const uint64_t n = counter.fetch_add(1, std::memory_order_relaxed);
+    return std::to_string(tick) + "." + std::to_string(n);
+}
+
+fs::path MakeUniqueSibling(const fs::path& target, const char* tag) {
+    const fs::path parent = target.parent_path();
+    const std::string name = target.filename().string();
+    for (int i = 0; i < 256; ++i) {
+        fs::path candidate = parent / (name + tag + UniqueFileSuffix());
+        std::error_code ec;
+        if (!fs::exists(candidate, ec) || ec) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
+bool ParseJsonObjectFile(const fs::path& path, nlohmann::json* out) {
+    if (!out) return false;
+    std::error_code ec;
+    if (!fs::exists(path, ec) || ec || !fs::is_regular_file(path, ec) || ec) {
+        return false;
+    }
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) return false;
+    try {
+        nlohmann::json parsed = nlohmann::json::parse(ifs);
+        if (!parsed.is_object()) return false;
+        *out = std::move(parsed);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::vector<fs::path> FindConfigBackups(const fs::path& configPath) {
+    std::vector<fs::path> backups;
+    const fs::path parent = configPath.parent_path();
+    const std::string prefix = configPath.filename().string() + ".bak.";
+    std::error_code ec;
+    if (!fs::is_directory(parent, ec) || ec) return backups;
+    for (fs::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.rfind(prefix, 0) == 0) {
+            backups.push_back(it->path());
+        }
+    }
+    std::sort(backups.begin(), backups.end(), [](const fs::path& a, const fs::path& b) {
+        return a.filename().string() > b.filename().string();
+    });
+    return backups;
+}
+} // namespace
 Config::Config(std::string path) : mPath(std::move(path)), mIsNewInstance(false) {
     Reload();
 }
@@ -194,28 +255,103 @@ void Config::Copy(const std::string& fromKey, const std::string& toKey) {
 }
 
 void Config::Reload() {
-    if (mPath == "None" || !fs::exists(mPath) || !fs::is_regular_file(mPath)) {
-        mIsNewInstance = true;
-        mFlattenedJson = nlohmann::json::object();
-        return;
-    }
-    std::ifstream ifs(mPath);
-
     mNestedJson = nlohmann::json::object();
     mFlattenedJson = nlohmann::json::object();
-    try {
-        mNestedJson = nlohmann::json::parse(ifs);
+    mIsNewInstance = true;
+    if (mPath == "None") {
+        return;
+    }
+    const fs::path configPath(mPath);
+    std::error_code existsEc;
+    const bool mainExists = fs::exists(configPath, existsEc) && !existsEc &&
+                            fs::is_regular_file(configPath, existsEc) && !existsEc;
+    if (mainExists) {
+        std::ifstream ifs(configPath);
+        try {
+            nlohmann::json parsed = nlohmann::json::parse(ifs);
+            if (parsed.is_object()) {
+                mNestedJson = std::move(parsed);
+                mFlattenedJson = mNestedJson.flatten();
+                mIsNewInstance = false;
+                return;
+            }
+            SPDLOG_ERROR("Config file {} is not a JSON object", mPath);
+        } catch (const nlohmann::json::exception& e) {
+            SPDLOG_ERROR("Failed to parse config file {}: {}", mPath, e.what());
+        } catch (const std::exception& e) {
+            SPDLOG_ERROR("Unexpected error loading config file {}: {}", mPath, e.what());
+        }
+    }
+
+    /* Crash/failed-replacement recovery: the previous valid config is moved to
+       a unique .bak.<suffix> before replacement.  Restore it only when it
+       parses as a JSON object. */
+    const std::vector<fs::path> backups = FindConfigBackups(configPath);
+    for (const fs::path& backup : backups) {
+        nlohmann::json parsed;
+        if (!ParseJsonObjectFile(backup, &parsed)) {
+            continue;
+        }
+        std::error_code ec;
+        if (!mainExists) {
+            fs::rename(backup, configPath, ec);
+            if (!ec) {
+                SPDLOG_WARN("Restored config backup \"{}\" to \"{}\"", backup.string(), mPath);
+            }
+        } else {
+            /* Keep the unreadable primary (renamed, never deleted) and restore
+               the valid backup so settings are not permanently lost. */
+            fs::path quarantine = MakeUniqueSibling(configPath, ".invalid.");
+            if (!quarantine.empty()) {
+                fs::rename(configPath, quarantine, ec);
+                if (!ec) {
+                    std::error_code restoreEc;
+                    fs::rename(backup, configPath, restoreEc);
+                    if (restoreEc) {
+                        SPDLOG_ERROR("Could not restore config backup \"{}\": {}", backup.string(),
+                                     restoreEc.message());
+                    } else {
+                        SPDLOG_WARN("Restored config backup \"{}\"; preserved invalid config at \"{}\"",
+                                    backup.string(), quarantine.string());
+                    }
+                }
+            }
+        }
+        mNestedJson = std::move(parsed);
         mFlattenedJson = mNestedJson.flatten();
-    } catch (const nlohmann::json::exception& e) {
-        SPDLOG_ERROR("Failed to parse config file {}: {}", mPath, e.what());
-    } catch (const std::exception& e) { SPDLOG_ERROR("Unexpected error loading config file {}: {}", mPath, e.what()); }
+        mIsNewInstance = false;
+        return;
+    }
 }
 
 void Config::Save() {
     mNestedJson = mFlattenedJson.unflatten();
     const fs::path configPath(mPath);
-    const fs::path tempPath = configPath.parent_path() / (configPath.filename().string() + ".tmp");
+    if (mPath == "None" || configPath.filename().empty()) {
+        return;
+    }
+    const fs::path parent = configPath.parent_path();
     std::error_code ec;
+    if (!parent.empty()) {
+        fs::create_directories(parent, ec);
+        if (!fs::is_directory(parent, ec)) {
+            SPDLOG_ERROR("Could not create config directory \"{}\"", parent.string());
+            return;
+        }
+    }
+    if (fs::exists(configPath, ec) && !ec &&
+        !fs::is_regular_file(configPath, ec)) {
+        SPDLOG_ERROR("Config path \"{}\" is not a regular file; refusing to replace it", mPath);
+        return;
+    }
+
+    /* Never truncate a fixed temp sibling: pick a unique, newly created temp
+       file next to the config. */
+    const fs::path tempPath = MakeUniqueSibling(configPath, ".tmp.");
+    if (tempPath.empty()) {
+        SPDLOG_ERROR("Could not allocate a unique config temp path for \"{}\"", mPath);
+        return;
+    }
     {
         std::ofstream file(tempPath, std::ios::binary | std::ios::trunc);
         if (!file.is_open()) {
@@ -230,17 +366,53 @@ void Config::Save() {
             fs::remove(tempPath, ec);
             return;
         }
+        file.close();
+        if (file.fail()) {
+            SPDLOG_ERROR("Could not close \"{}\"; keeping the existing config", tempPath.string());
+            fs::remove(tempPath, ec);
+            return;
+        }
     }
-#ifdef __SWITCH__
-    // The Switch SD filesystem does not replace an existing file on rename (EEXIST)
-    std::error_code removeTargetEc;
-    fs::remove(configPath, removeTargetEc);
-#endif
+
+    /* Move the existing config to a unique backup, then promote the temp file.
+       If the second rename fails, restore the backup so a valid config is
+       never permanently removed. */
+    fs::path backupPath;
+    bool haveBackup = false;
+    if (fs::exists(configPath, ec) && !ec) {
+        backupPath = MakeUniqueSibling(configPath, ".bak.");
+        if (backupPath.empty()) {
+            SPDLOG_ERROR("Could not allocate a config backup path for \"{}\"", mPath);
+            fs::remove(tempPath, ec);
+            return;
+        }
+        fs::rename(configPath, backupPath, ec);
+        if (ec) {
+            SPDLOG_ERROR("Could not back up config \"{}\" to \"{}\": {}", mPath,
+                         backupPath.string(), ec.message());
+            fs::remove(tempPath, ec);
+            return;
+        }
+        haveBackup = true;
+    }
     fs::rename(tempPath, configPath, ec);
     if (ec) {
         SPDLOG_ERROR("Could not replace config \"{}\": {}", mPath, ec.message());
+        if (haveBackup) {
+            std::error_code restoreEc;
+            fs::rename(backupPath, configPath, restoreEc);
+            if (restoreEc) {
+                SPDLOG_ERROR("Could not restore config backup \"{}\": {}",
+                             backupPath.string(), restoreEc.message());
+            }
+        }
         std::error_code removeEc;
         fs::remove(tempPath, removeEc);
+        return;
+    }
+    if (haveBackup) {
+        std::error_code removeEc;
+        fs::remove(backupPath, removeEc);
     }
 }
 

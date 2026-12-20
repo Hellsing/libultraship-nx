@@ -59,11 +59,8 @@ void ResourceManager::Init(const std::vector<std::string>& archivePaths,
     // the extra `- 1` is because we reserve an extra thread for spdlog
     size_t threadCount = std::max(1, (int32_t)(std::thread::hardware_concurrency() - reservedThreadCount - 1));
     mThreadPool = std::make_shared<BS::thread_pool>(threadCount);
-
-    if (!IsLoaded()) {
-        // Nothing ever unpauses the thread pool since nothing will ever try to load the archive again.
-        mThreadPool->pause();
-    }
+    /* Keep the worker pool runnable even when the archive list is initially
+       empty: callers may mount a validated archive later (deferred startup). */
 }
 
 ResourceManager::~ResourceManager() {
