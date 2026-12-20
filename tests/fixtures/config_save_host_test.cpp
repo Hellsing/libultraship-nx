@@ -180,6 +180,42 @@ int main() {
         fs::permissions(roDir, fs::perms::owner_all, fs::perm_options::replace, ec);
     }
 
+    /* 8. Existing file starting with '{' but not valid JSON is preserved;
+          save refuses to replace it and leaves no temp/backup siblings. */
+    {
+        const fs::path cfg = root / "invalid_existing.json";
+        const std::string sentinel = "{\"broken\": USER FILE SENTINEL";
+        WriteAll(cfg, sentinel);
+        Ship::Config config(cfg.string());
+        config.SetInt("CVars.sssv.audio.master", 11);
+        config.Save();
+        Check(ReadAll(cfg) == sentinel, "invalid existing config left byte-identical");
+        Check(CountSiblingsWithPrefix(root, "invalid_existing.json.tmp.") == 0,
+              "no temp left after refusing invalid existing config");
+        Check(CountSiblingsWithPrefix(root, "invalid_existing.json.bak.") == 0,
+              "no backup created for invalid existing config");
+    }
+
+    /* 9. Non-JSON-shaped primary with a valid backup is left untouched (no
+          rename/promotion of an unknown user file); config uses defaults. */
+    {
+        const fs::path cfg = root / "foreign_primary.json";
+        const fs::path backup = root / "foreign_primary.json.bak.55.1";
+        const std::string foreign = "FOREIGN USER TEXT FILE - NOT JSON";
+        WriteAll(cfg, foreign);
+        WriteAll(backup, "{\"CVars\":{\"sssv\":{\"audio\":{\"master\":66}}}}");
+        Ship::Config config(cfg.string());
+        Check(ReadAll(cfg) == foreign && fs::exists(cfg),
+              "non-JSON primary preserved byte-for-byte");
+        Check(fs::exists(backup) &&
+                  ReadAll(backup).find("\"master\":66") != std::string::npos,
+              "backup left untouched when primary is not JSON-shaped");
+        Check(CountSiblingsWithPrefix(root, "foreign_primary.json.invalid.") == 0,
+              "no quarantine rename of foreign primary");
+        Check(config.GetInt("CVars.sssv.audio.master", 100) == 100,
+              "defaults used without touching foreign primary/backup");
+    }
+
     std::printf("RESULT: %s checks=%d failures=%d\n",
                 g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

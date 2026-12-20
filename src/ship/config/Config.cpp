@@ -37,6 +37,17 @@ fs::path MakeUniqueSibling(const fs::path& target, const char* tag) {
     return {};
 }
 
+bool LooksLikeJsonObjectStart(const fs::path& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) return false;
+    char c = '\0';
+    while (ifs.get(c)) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        return c == '{';
+    }
+    return false;
+}
+
 bool ParseJsonObjectFile(const fs::path& path, nlohmann::json* out) {
     if (!out) return false;
     std::error_code ec;
@@ -283,6 +294,14 @@ void Config::Reload() {
         }
     }
 
+    /* Never rename/quarantine an existing primary that does not even look like
+       a JSON object config (unknown user file): leave it and any backups
+       untouched and use defaults in memory. */
+    if (mainExists && !LooksLikeJsonObjectStart(configPath)) {
+        SPDLOG_ERROR("Config path {} is not JSON-shaped; preserving it untouched", mPath);
+        return;
+    }
+
     /* Crash/failed-replacement recovery: the previous valid config is moved to
        a unique .bak.<suffix> before replacement.  Restore it only when it
        parses as a JSON object. */
@@ -343,6 +362,16 @@ void Config::Save() {
         !fs::is_regular_file(configPath, ec)) {
         SPDLOG_ERROR("Config path \"{}\" is not a regular file; refusing to replace it", mPath);
         return;
+    }
+    const bool existingRegular = fs::exists(configPath, ec) && !ec;
+    if (existingRegular) {
+        /* Replace only a file that is itself a valid JSON object config.  An
+           unreadable/foreign regular file is preserved byte-for-byte. */
+        nlohmann::json existing;
+        if (!ParseJsonObjectFile(configPath, &existing)) {
+            SPDLOG_ERROR("Config path \"{}\" is not a valid JSON object; refusing to replace it", mPath);
+            return;
+        }
     }
 
     /* Never truncate a fixed temp sibling: pick a unique, newly created temp

@@ -138,7 +138,8 @@ bool O2rArchive::Close() {
 
     if (mZipArchive != nullptr) {
         if (zip_close(mZipArchive) == -1) {
-            SPDLOG_ERROR("Failed to close zip file \"{}\"", GetPath());
+            SPDLOG_ERROR("Failed to close zip file \"{}\"; discarding handle", GetPath());
+            zip_discard(mZipArchive);
             success = false;
         }
         mZipArchive = nullptr;
@@ -147,7 +148,8 @@ bool O2rArchive::Close() {
     std::lock_guard<std::mutex> lock(mPoolMutex);
     for (auto* handle : mZipArchivePool) {
         if (zip_close(handle) == -1) {
-            SPDLOG_ERROR("Failed to close pooled zip file \"{}\"", GetPath());
+            SPDLOG_ERROR("Failed to close pooled zip file \"{}\"; discarding handle", GetPath());
+            zip_discard(handle);
             success = false;
         }
     }

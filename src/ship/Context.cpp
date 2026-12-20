@@ -33,6 +33,56 @@
 #endif
 
 namespace Ship {
+namespace {
+/* A pre-existing SDK log file/sibling is modified/rotated only when its first
+   line matches the spdlog pattern configured below ("[YYYY-MM-DD HH:MM:SS.mmm]
+   [source] [level] ...").  Anything else is treated as an unknown user file
+   and the file sink is disabled rather than appended to, rotated or deleted. */
+bool LooksLikeOwnedSdkLog(const std::filesystem::path& path) {
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (ec) {
+        return false;
+    }
+    if (!exists) {
+        return true;
+    }
+    if (!std::filesystem::is_regular_file(path, ec) || ec) {
+        return false;
+    }
+    std::ifstream probe(path, std::ios::binary);
+    if (!probe.is_open()) {
+        return false;
+    }
+    char sample[512];
+    probe.read(sample, sizeof(sample));
+    const std::streamsize got = probe.gcount();
+    if (got < 27) {
+        return false;
+    }
+    for (std::streamsize i = 0; i < got; ++i) {
+        const unsigned char c = static_cast<unsigned char>(sample[i]);
+        if (c == 0 || (c < 0x20 && c != '\n' && c != '\r' && c != '\t')) {
+            return false;
+        }
+    }
+    if (sample[0] != '[' || sample[5] != '-' || sample[8] != '-' ||
+        sample[11] != ' ' || sample[14] != ':' || sample[17] != ':' ||
+        sample[20] != '.' || sample[24] != ']' || sample[25] != ' ' ||
+        sample[26] != '[') {
+        return false;
+    }
+    static const int kDigitPositions[] = { 1, 2, 3, 4, 6, 7, 9, 10,
+                                           12, 13, 15, 16, 18, 19, 21, 22, 23 };
+    for (int pos : kDigitPositions) {
+        if (sample[pos] < '0' || sample[pos] > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+}  // namespace
+
 std::unique_ptr<Context> Context::mContext;
 
 Context* Context::GetRawInstance() {
@@ -186,21 +236,13 @@ bool Context::InitLogging(spdlog::level::level_enum debugBuildLogLevel,
             if (!logDir.empty()) {
                 std::filesystem::create_directories(logDir, ec);
             }
-            bool safe = true;
-            if (std::filesystem::exists(logFile, ec) && !ec) {
-                if (!std::filesystem::is_regular_file(logFile, ec) || ec) {
+            bool safe = LooksLikeOwnedSdkLog(logFile);
+            /* Never let rotation rename/overwrite/delete unknown sibling
+               files.  Rotation creates logPath.1 .. logPath.10. */
+            for (int i = 1; safe && i <= 10; ++i) {
+                const std::filesystem::path sibling(logPath + "." + std::to_string(i));
+                if (!LooksLikeOwnedSdkLog(sibling)) {
                     safe = false;
-                } else {
-                    std::ifstream probe(logFile, std::ios::binary);
-                    char sample[512];
-                    probe.read(sample, sizeof(sample));
-                    const std::streamsize got = probe.gcount();
-                    for (std::streamsize i = 0; i < got; ++i) {
-                        if (sample[i] == '\0') {
-                            safe = false;
-                            break;
-                        }
-                    }
                 }
             }
             std::error_code dirEc;
