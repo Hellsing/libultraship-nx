@@ -50,6 +50,15 @@ bool LooksLikeOwnedSdkLog(const std::filesystem::path& path) {
     if (!std::filesystem::is_regular_file(path, ec) || ec) {
         return false;
     }
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec) {
+        return false;
+    }
+    if (size == 0) {
+        /* Empty file (e.g. created just before a crash) carries no user data
+           and can be safely reused as our log. */
+        return true;
+    }
     std::ifstream probe(path, std::ios::binary);
     if (!probe.is_open()) {
         return false;

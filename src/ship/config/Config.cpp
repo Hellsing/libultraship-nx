@@ -297,13 +297,29 @@ void Config::Reload() {
     /* Never rename/quarantine an existing primary that does not even look like
        a JSON object config (unknown user file): leave it and any backups
        untouched and use defaults in memory. */
-    if (mainExists && !LooksLikeJsonObjectStart(configPath)) {
-        SPDLOG_ERROR("Config path {} is not JSON-shaped; preserving it untouched", mPath);
-        return;
+    bool primaryPresent = mainExists;
+    if (mainExists) {
+        if (!LooksLikeJsonObjectStart(configPath)) {
+            SPDLOG_ERROR("Config path {} is not JSON-shaped; preserving it untouched", mPath);
+            return;
+        }
+        /* JSON-shaped but unreadable (e.g. interrupted write): preserve its
+           bytes under a unique .invalid.<suffix> name so a fresh config can be
+           saved instead of silently losing all future saves. */
+        fs::path quarantine = MakeUniqueSibling(configPath, ".invalid.");
+        std::error_code quarantineEc;
+        if (!quarantine.empty()) {
+            fs::rename(configPath, quarantine, quarantineEc);
+        }
+        if (quarantine.empty() || quarantineEc) {
+            SPDLOG_ERROR("Could not quarantine unreadable config {}; preserving it untouched", mPath);
+            return;
+        }
+        SPDLOG_WARN("Preserved unreadable config primary at \"{}\"", quarantine.string());
+        primaryPresent = false;
     }
 
-    /* Crash/failed-replacement recovery: the previous valid config is moved to
-       a unique .bak.<suffix> before replacement.  Restore it only when it
+    /* Crash/failed-replacement recovery: restore a valid backup only when it
        parses as a JSON object. */
     const std::vector<fs::path> backups = FindConfigBackups(configPath);
     for (const fs::path& backup : backups) {
@@ -312,28 +328,10 @@ void Config::Reload() {
             continue;
         }
         std::error_code ec;
-        if (!mainExists) {
+        if (!primaryPresent) {
             fs::rename(backup, configPath, ec);
             if (!ec) {
                 SPDLOG_WARN("Restored config backup \"{}\" to \"{}\"", backup.string(), mPath);
-            }
-        } else {
-            /* Keep the unreadable primary (renamed, never deleted) and restore
-               the valid backup so settings are not permanently lost. */
-            fs::path quarantine = MakeUniqueSibling(configPath, ".invalid.");
-            if (!quarantine.empty()) {
-                fs::rename(configPath, quarantine, ec);
-                if (!ec) {
-                    std::error_code restoreEc;
-                    fs::rename(backup, configPath, restoreEc);
-                    if (restoreEc) {
-                        SPDLOG_ERROR("Could not restore config backup \"{}\": {}", backup.string(),
-                                     restoreEc.message());
-                    } else {
-                        SPDLOG_WARN("Restored config backup \"{}\"; preserved invalid config at \"{}\"",
-                                    backup.string(), quarantine.string());
-                    }
-                }
             }
         }
         mNestedJson = std::move(parsed);

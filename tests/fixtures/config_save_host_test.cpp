@@ -180,13 +180,14 @@ int main() {
         fs::permissions(roDir, fs::perms::owner_all, fs::perm_options::replace, ec);
     }
 
-    /* 8. Existing file starting with '{' but not valid JSON is preserved;
-          save refuses to replace it and leaves no temp/backup siblings. */
+    /* 8. A file appearing at the config path before Save that starts with '{'
+          but is not valid JSON is preserved; save refuses to replace it and
+          leaves no temp/backup siblings. */
     {
         const fs::path cfg = root / "invalid_existing.json";
         const std::string sentinel = "{\"broken\": USER FILE SENTINEL";
-        WriteAll(cfg, sentinel);
         Ship::Config config(cfg.string());
+        WriteAll(cfg, sentinel);
         config.SetInt("CVars.sssv.audio.master", 11);
         config.Save();
         Check(ReadAll(cfg) == sentinel, "invalid existing config left byte-identical");
@@ -214,6 +215,24 @@ int main() {
               "no quarantine rename of foreign primary");
         Check(config.GetInt("CVars.sssv.audio.master", 100) == 100,
               "defaults used without touching foreign primary/backup");
+    }
+
+    /* 10. JSON-shaped invalid primary without backup is preserved under
+           .invalid, and a fresh config can then be saved. */
+    {
+        const fs::path cfg = root / "invalid_no_backup.json";
+        const std::string broken = "{\"broken\":";
+        WriteAll(cfg, broken);
+        Ship::Config config(cfg.string());
+        Check(CountSiblingsWithPrefix(root, "invalid_no_backup.json.invalid.") == 1,
+              "invalid JSON-shaped primary preserved under .invalid");
+        config.SetInt("CVars.sssv.audio.master", 12);
+        config.Save();
+        Check(fs::exists(cfg) && ReadAll(cfg).find("\"master\": 12") != std::string::npos,
+              "fresh config saved after invalid primary quarantine");
+        Check(CountSiblingsWithPrefix(root, "invalid_no_backup.json.invalid.") == 1 &&
+                  ReadAll(cfg).size() > broken.size(),
+              "quarantined bytes retained and new config written");
     }
 
     std::printf("RESULT: %s checks=%d failures=%d\n",

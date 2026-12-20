@@ -256,7 +256,9 @@ void ControllerStick::Process(int8_t& x, int8_t& y) {
     if (ux != 0.0 && uy != 0.0) {
         auto slope = uy / ux;
         auto edgex = copysign(MAX_AXIS_RANGE / (fabs(slope) + 16.0 / 69.0), ux);
-        auto edgey = copysign(std::min(fabs(edgex * slope), MAX_AXIS_RANGE / (1.0 / fabs(slope) + 16.0 / 69.0)), y);
+        auto edgey = copysign(
+            std::min(fabs(edgex * slope), MAX_AXIS_RANGE / (1.0 / fabs(slope) + 16.0 / 69.0)),
+            uy);
         edgex = edgey / slope;
 
         auto scale = sqrt(edgex * edgex + edgey * edgey) / MAX_AXIS_RANGE;
