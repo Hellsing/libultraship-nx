@@ -39,6 +39,17 @@ class SdkContractTests(unittest.TestCase):
         self.assertIn('#include "fast/n64_fog.h"', interp)
         self.assertIn('#include "fast/n64_texrect.h"', interp)
         self.assertIn("n64_fog_factor(z, w, mRsp->fog_mul, mRsp->fog_offset)", interp)
+        rdp = read("include/fast/n64_rdp.h")
+        for needle in ("n64_scissor_compress_x", "n64_scissor_compress_width"):
+            self.assertIn(needle, rdp)
+        scissor = interp[interp.index("void Interpreter::GfxDpSetScissor("):]
+        scissor = scissor[:scissor.index("\n}\n")]
+        self.assertIn("if (mCompressScissorForAspect)", scissor)
+        self.assertIn("n64_scissor_compress_x", scissor)
+        self.assertIn("n64_scissor_compress_width", scissor)
+        gbi = read("include/libultraship/libultra/gbi.h")
+        self.assertIn("Gfx *_g1 = _g0 + 1;", gbi)
+        self.assertIn("Gfx *_g2 = _g0 + 2;", gbi)
         self.assertNotIn("winv = std::numeric_limits<int16_t>::max()", interp)
         self.assertNotIn("float fog_z = z * winv *", interp)
         handler = interp[interp.index("bool gfx_tex_rect_wide_handler_custom"):]

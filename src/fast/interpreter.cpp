@@ -2277,6 +2277,13 @@ void Interpreter::GfxDpSetScissor(uint32_t mode, uint32_t ulx, uint32_t uly, uin
     float width = (lrx - ulx) / 4.0f;
     float height = (lry - uly) / 4.0f;
 
+    if (mCompressScissorForAspect) {
+        const float aspect_x = AdjXForAspectRatio(1.0f);
+        const float half_native_width = static_cast<float>(HALF_SCREEN_WIDTH(mActiveFrameBuffer));
+        x = n64_scissor_compress_x(x, half_native_width, aspect_x);
+        width = n64_scissor_compress_width(width, aspect_x);
+    }
+
     mRdp->scissor.x = x;
     mRdp->scissor.y = y;
     mRdp->scissor.width = width;

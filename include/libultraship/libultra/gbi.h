@@ -4226,7 +4226,9 @@ typedef union Gfx {
 
 #define gSPWideTextureRectangle(pkt, xl, yl, xh, yh, tile, s, t, dsdx, dtdy)   \
     {                                                                          \
-        Gfx *_g0 = (Gfx*)(pkt), *_g1 = (Gfx*)(pkt), *_g2 = (Gfx*)(pkt);        \
+        Gfx *_g0 = (Gfx*)(pkt);                                                \
+        Gfx *_g1 = _g0 + 1;                                                    \
+        Gfx *_g2 = _g0 + 2;                                                    \
                                                                                \
         _g0->words.w0 = _SHIFTL(G_TEXRECT_WIDE, 24, 8) | _SHIFTL((xh), 0, 24); \
         _g0->words.w1 = _SHIFTL((yh), 0, 24);                                  \

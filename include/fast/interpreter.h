@@ -413,6 +413,9 @@ class Interpreter {
 
     RSP* mRsp;
     RDP* mRdp;
+    // Opt-in bounded-original-framing policy: compress RDP scissor bounds
+    // through AdjXForAspectRatio about the native horizontal centre.
+    bool mCompressScissorForAspect = false;
     RenderingState mRenderingState{};
 
     GfxTextureCache mTextureCache{};

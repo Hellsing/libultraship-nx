@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "fast/n64_fog.h"
+#include "fast/n64_rdp.h"
 #include "fast/n64_texrect.h"
 
 namespace {
@@ -140,6 +141,21 @@ void TestWideTexRectDoesNotReadTileFromFirstCommandY() {
     Check(b.lry == -8388603, "negative lry sign extends");
 }
 
+void TestBoundedScissorAspectCompression() {
+    // 16:9 output at 1280x720 => AdjX=0.75. A native 8..312 scissor centered
+    // on the 320-wide canvas maps to 46..274 native then x4 => 184..1096 GPU.
+    CheckNear(Fast::n64_scissor_compress_x(8.0f, 160.0f, 0.75f), 46.0f,
+              "scissor left compresses about native centre");
+    CheckNear(Fast::n64_scissor_compress_x(312.0f, 160.0f, 0.75f), 274.0f,
+              "scissor right compresses about native centre");
+    CheckNear(Fast::n64_scissor_compress_width(304.0f, 0.75f), 228.0f,
+              "scissor width compresses by AdjX");
+    CheckNear(Fast::n64_scissor_compress_x(8.0f, 160.0f, 1.0f), 8.0f,
+              "4:3 scissor is unchanged");
+    CheckNear(Fast::n64_scissor_compress_width(304.0f, 1.0f), 304.0f,
+              "4:3 scissor width is unchanged");
+}
+
 void TestWideTexRectExtremeSignedCoordinates() {
     const uint32_t w0_0 = (0x37u << 24) | 0x800000u;
     const uint32_t w1_0 = 0xFFFFFFu;
@@ -163,6 +179,7 @@ int main() {
     TestFogClampsOutsideNdcAndKeepsFinite();
     TestWideTexRectTileComesFromSecondCommand();
     TestWideTexRectDoesNotReadTileFromFirstCommandY();
+    TestBoundedScissorAspectCompression();
     TestWideTexRectExtremeSignedCoordinates();
     if (g_failures != 0) {
         std::fprintf(stderr, "fog_and_wide_texrect_host_test: %d failures\n", g_failures);

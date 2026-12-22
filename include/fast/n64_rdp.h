@@ -67,6 +67,19 @@ inline void n64_apply_task_start_defaults(uint32_t& other_mode_l, uint32_t& othe
     other_mode_h = N64_RDP_TASK_DEFAULT_OTHER_MODE_H;
 }
 
+// Optional bounded-original-framing scissor mapping. Fast3D normally scales
+// RDP scissors directly by the anisotropic framebuffer ratio. When a port
+// elects to keep a bounded 4:3 cinematic canvas centered in a wider output,
+// the scissor must be compressed by the same horizontal aspect factor used by
+// GfxDrawRectangle and GfxSpVertex so 2D, 3D and clip bounds agree.
+inline float n64_scissor_compress_x(float x, float half_native_width, float aspect_x) {
+    return half_native_width + (x - half_native_width) * aspect_x;
+}
+
+inline float n64_scissor_compress_width(float width, float aspect_x) {
+    return width * aspect_x;
+}
+
 // N64 Programming Manual section 12.7.6:
 //   screenZ = 32 * ((z / w) * vscale[2] + vtrans[2])
 // with vscale/vtrans carrying two fractional bits. The normalized window depth
