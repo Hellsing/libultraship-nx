@@ -7,6 +7,7 @@
 #include <spdlog/fmt/fmt.h>
 #include "libultraship/bridge.h"
 #include "fast/interpreter.h"
+#include "fast/n64_texrect.h"
 #include "fast/Fast3dWindow.h"
 #include "fast/Fast3dGui.h"
 #include <optional>
@@ -463,22 +464,21 @@ void GfxDebuggerWindow::DrawDisasNode(const F3DGfx* cmd, std::vector<const F3DGf
             }
 
             case OTR_G_TEXRECT_WIDE: {
-                int32_t lrx = static_cast<int32_t>((C0(0, 24) << 8)) >> 8;
-                int32_t lry = static_cast<int32_t>((C1(0, 24) << 8)) >> 8;
-                int32_t tile = C1(24, 3);
+                const uint32_t cmd0_w0 = cmd->words.w0;
+                const uint32_t cmd0_w1 = cmd->words.w1;
                 cmd++;
-                uint32_t ulx = static_cast<int32_t>((C0(0, 24) << 8)) >> 8;
-                uint32_t uly = static_cast<int32_t>((C1(0, 24) << 8)) >> 8;
+                const uint32_t cmd1_w0 = cmd->words.w0;
+                const uint32_t cmd1_w1 = cmd->words.w1;
                 cmd++;
-                uint32_t uls = C0(16, 16);
-                uint32_t ult = C0(0, 16);
-                uint32_t dsdx = C1(16, 16);
-                uint32_t dtdy = C1(0, 16);
+                const uint32_t cmd2_w0 = cmd->words.w0;
+                const uint32_t cmd2_w1 = cmd->words.w1;
+                const Fast::N64WideTexRectFields f = Fast::n64_decode_wide_texrect(
+                    cmd0_w0, cmd0_w1, cmd1_w0, cmd1_w1, cmd2_w0, cmd2_w1);
 
                 nodeWithText(
                     cmd0,
                     fmt::format("G_TEXRECT_WIDE: ulx {}, uly {}, lrx {}, lry {}, tile {}, s {}, t {}, dsdx {}, dtdy {}",
-                                ulx, uly, lrx, lry, uls, tile, ult, dsdx, dtdy));
+                                f.ulx, f.uly, f.lrx, f.lry, f.tile, f.uls, f.ult, f.dsdx, f.dtdy));
 
                 cmd++;
                 break;

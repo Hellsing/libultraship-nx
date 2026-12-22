@@ -129,11 +129,15 @@ void TestWideTexRectDoesNotReadTileFromFirstCommandY() {
     const Fast::N64WideTexRectFields a =
         Fast::n64_decode_wide_texrect(w0_0, w1_0, w0_1, w1_1, 0, 0);
     Check(a.tile == 5u, "tile comes from cmd1 w0");
-    const uint32_t w1_0_neg = 0xFF000000u | 0x000005u; // lry=-16777211
+    const uint32_t w1_0_high = 0xFF000000u | 0x000005u;
+    const Fast::N64WideTexRectFields c =
+        Fast::n64_decode_wide_texrect(w0_0, w1_0_high, w0_1, w1_1, 0, 0);
+    Check(c.lry == 5, "bits above the 24-bit yh field are ignored");
+    const uint32_t w1_0_neg = 0xFF000000u | 0x800005u; // low 24-bit lry = 0x800005
     const Fast::N64WideTexRectFields b =
         Fast::n64_decode_wide_texrect(w0_0, w1_0_neg, w0_1, w1_1, 0, 0);
     Check(b.tile == 5u, "negative lry high bits do not leak into tile");
-    Check(b.lry == -16777211, "negative lry sign extends");
+    Check(b.lry == -8388603, "negative lry sign extends");
 }
 
 void TestWideTexRectExtremeSignedCoordinates() {

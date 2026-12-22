@@ -30,7 +30,9 @@
 #include <string>
 
 #include "fast/interpreter.h"
+#include "fast/n64_fog.h"
 #include "fast/n64_rdp.h"
+#include "fast/n64_texrect.h"
 #include "fast/lus_gbi.h"
 #include "fast/backends/gfx_window_manager_api.h"
 #include "fast/backends/gfx_rendering_api.h"
@@ -1589,18 +1591,7 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
         d->w = w;
 
         if (mRsp->geometry_mode & G_FOG) {
-            if (fabsf(w) < 0.001f) {
-                // To avoid division by zero
-                w = 0.001f;
-            }
-
-            float winv = 1.0f / w;
-            if (winv < 0.0f) {
-                winv = std::numeric_limits<int16_t>::max();
-            }
-
-            float fog_z = z * winv * mRsp->fog_mul + mRsp->fog_offset;
-            fog_z = Ship::Math::clamp(fog_z, 0.0f, 255.0f);
+            const float fog_z = n64_fog_factor(z, w, mRsp->fog_mul, mRsp->fog_offset);
             d->color.a = fog_z; // Use alpha variable to store fog factor
         } else {
             d->color.a = v->cn[3];
@@ -4427,24 +4418,22 @@ bool gfx_tex_rect_and_flip_handler_rdp(F3DGfx** cmd0) {
 bool gfx_tex_rect_wide_handler_custom(F3DGfx** cmd0) {
     Interpreter* gfx = mInstance.lock().get();
     F3DGfx* cmd = *cmd0;
-    int8_t opcode = (int8_t)(cmd->words.w0 >> 24);
-    int32_t lrx, lry, tile, ulx, uly;
-    uint32_t uls, ult, dsdx, dtdy;
+    const int8_t opcode = (int8_t)(cmd->words.w0 >> 24);
+    const uint32_t cmd0_w0 = cmd->words.w0;
+    const uint32_t cmd0_w1 = cmd->words.w1;
+    cmd = ++(*cmd0);
+    const uint32_t cmd1_w0 = cmd->words.w0;
+    const uint32_t cmd1_w1 = cmd->words.w1;
+    cmd = ++(*cmd0);
+    const uint32_t cmd2_w0 = cmd->words.w0;
+    const uint32_t cmd2_w1 = cmd->words.w1;
 
-    lrx = static_cast<int32_t>((C0(0, 24) << 8)) >> 8;
-    lry = static_cast<int32_t>((C1(0, 24) << 8)) >> 8;
-    tile = C1(24, 3);
-    ++(*cmd0);
-    cmd = *cmd0;
-    ulx = static_cast<int32_t>((C0(0, 24) << 8)) >> 8;
-    uly = static_cast<int32_t>((C1(0, 24) << 8)) >> 8;
-    ++(*cmd0);
-    cmd = *cmd0;
-    uls = C0(16, 16);
-    ult = C0(0, 16);
-    dsdx = C1(16, 16);
-    dtdy = C1(0, 16);
-    gfx->GfxDpTextureRectangle(ulx, uly, lrx, lry, tile, uls, ult, dsdx, dtdy, opcode == RDP_G_TEXRECTFLIP);
+    const N64WideTexRectFields f = n64_decode_wide_texrect(
+        cmd0_w0, cmd0_w1, cmd1_w0, cmd1_w1, cmd2_w0, cmd2_w1);
+    gfx->GfxDpTextureRectangle(f.ulx, f.uly, f.lrx, f.lry,
+                               static_cast<uint8_t>(f.tile),
+                               static_cast<int16_t>(f.uls), static_cast<int16_t>(f.ult),
+                               f.dsdx, f.dtdy, opcode == RDP_G_TEXRECTFLIP);
     return false;
 }
 

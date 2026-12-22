@@ -26,6 +26,32 @@ class SdkContractTests(unittest.TestCase):
             self.assertIn(needle, helper)
         self.assertNotIn("32767.0f", helper)
 
+    def test_fog_and_wide_texrect_helper_contract(self):
+        fog = read("include/fast/n64_fog.h")
+        for needle in ("n64_fog_factor", "w > 0.0f", "ndc_z", "static_cast<float>(fog_mul)",
+                       "255.0f"):
+            self.assertIn(needle, fog)
+        texrect = read("include/fast/n64_texrect.h")
+        for needle in ("N64WideTexRectFields", "n64_sign_extend_24",
+                       "n64_decode_wide_texrect", "cmd1_w0 >> 24", "cmd1_w0 & 0xFFFFFFu"):
+            self.assertIn(needle, texrect)
+        interp = read("src/fast/interpreter.cpp")
+        self.assertIn('#include "fast/n64_fog.h"', interp)
+        self.assertIn('#include "fast/n64_texrect.h"', interp)
+        self.assertIn("n64_fog_factor(z, w, mRsp->fog_mul, mRsp->fog_offset)", interp)
+        self.assertNotIn("winv = std::numeric_limits<int16_t>::max()", interp)
+        self.assertNotIn("float fog_z = z * winv *", interp)
+        handler = interp[interp.index("bool gfx_tex_rect_wide_handler_custom"):]
+        handler = handler[:handler.index("\n}\n")]
+        self.assertIn("n64_decode_wide_texrect(", handler)
+        self.assertNotIn("tile = C1(24, 3);", handler)
+        debugger = read("src/libultraship/window/gui/GfxDebuggerWindow.cpp")
+        self.assertIn('#include "fast/n64_texrect.h"', debugger)
+        wide_case = debugger[debugger.index("case OTR_G_TEXRECT_WIDE:"):]
+        wide_case = wide_case[:wide_case.index("break;", wide_case.index("nodeWithText"))]
+        self.assertIn("n64_decode_wide_texrect(", wide_case)
+        self.assertNotIn("C1(24, 3)", wide_case)
+
     def test_task_start_default_rdp_state_and_viewport_depth_contract(self):
         # Value and numerical behavior checks for these helpers live in
         # tests/fast/render_semantics_host_test.cpp::TestTaskStartStateAndViewportDepth.
